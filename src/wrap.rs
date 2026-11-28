@@ -97,6 +97,24 @@ pub fn elide(s: &str, max_cols: usize, mode: Elide) -> String {
     }
 }
 
+/// Middle truncation: keep a head and a tail, cut the middle (codex borrow,
+/// 2026-11-28). A command's tail (`| wc -l`, `2>&1`) carries meaning that a
+/// pure [`Elide::Head`] cut drops, so the row keeps both ends. ASCII `...`
+/// marks the cut. Width-aware like [`elide`]; when `s` fits `head_cols +
+/// tail_cols + 3` it comes back whole — no marker, no split.
+pub fn elide_head_tail(s: &str, head_cols: usize, tail_cols: usize) -> String {
+    const DOTS: &str = "...";
+    const DOTS_W: usize = 3;
+    if display_width(s) <= head_cols + tail_cols + DOTS_W {
+        return s.to_string();
+    }
+    format!(
+        "{}{DOTS}{}",
+        take_width_prefix(s, head_cols),
+        take_tail(s, tail_cols, None)
+    )
+}
+
 /// Right-pad `s` with spaces out to `cols` display columns — the padding
 /// counterpart to [`elide`], for laying fixed-width table columns out.
 ///
@@ -517,6 +535,18 @@ mod tests {
         assert_eq!(wrap("a你b", 3), vec!["a你", "b"]);
         // ASCII is unchanged: width-1 glyphs wrap exactly as before.
         assert_eq!(wrap("abcdefgh", 3), vec!["abc", "def", "gh"]);
+    }
+
+    #[test]
+    fn elide_head_tail_keeps_both_ends() {
+        // Both ends survive the cut (the tail carries meaning), the middle
+        // is what goes, and a fit comes back whole.
+        let s = "cd /repo && find . -name '*.rs' | sort | wc -l";
+        let cut = elide_head_tail(s, 10, 7);
+        assert!(cut.starts_with("cd /repo &"), "head kept: {cut}");
+        assert!(cut.ends_with("| wc -l"), "tail kept: {cut}");
+        assert!(cut.contains("..."), "cut marked: {cut}");
+        assert_eq!(elide_head_tail(s, 100, 100), s, "a fit comes back whole");
     }
 
     #[test]

@@ -64,9 +64,14 @@ pub struct FoldBody<'a> {
     /// so the expanded block keeps the payload's own order (order may never
     /// change).
     pub restore_head: Option<&'a str>,
-    /// Payload rows the meta row does not already display, up to `shown`.
+    /// Head payload rows the meta row does not already display, up to `shown`.
     pub rows: Vec<&'a str>,
-    /// Rows beyond the preview budget — what a `... +N lines` tail counts.
+    /// Tail rows of a middle-truncated preview (codex borrow, 2026-11-28):
+    /// drawn **after** the `... +N lines` gap marker, so the failure tail —
+    /// where errors live — is on screen without expanding. Empty whenever
+    /// [`Self::hidden`] is.
+    pub tail: Vec<&'a str>,
+    /// Rows between the head and the tail — what a `... +N lines` marker counts.
     pub hidden: usize,
 }
 
@@ -76,6 +81,10 @@ pub struct FoldBody<'a> {
 /// When the meta row already displays the first line ([`MetaHead::Whole`] /
 /// [`MetaHead::Abbreviated`]) the body starts one row later — the first line
 /// is content, and content is never drawn twice.
+/// [`Preview::Rows`] is a **head+tail** budget (middle truncation): `n` rows
+/// from the top and `n` from the bottom, the middle counted but not drawn —
+/// a long output keeps its verdict tail visible at every tier. The moment the
+/// body fits the budget whole, it shows whole (no gap marker, no split).
 pub fn folded_body<'a>(raw: &'a str, meta_head: MetaHead, preview: Preview) -> FoldBody<'a> {
     let rows: Vec<&str> = raw.lines().collect();
     let meta_owns_head = meta_head != MetaHead::None && !rows.is_empty();
@@ -84,18 +93,24 @@ pub fn folded_body<'a>(raw: &'a str, meta_head: MetaHead, preview: Preview) -> F
     } else {
         rows.as_slice()
     };
-    let take = match preview {
-        Preview::Rows(n) => n.min(body.len()),
-        Preview::All => body.len(),
-    };
-    let hidden = body.len() - take;
     let restore_head = match (meta_head, preview) {
         (MetaHead::Abbreviated, Preview::All) => rows.first().copied(),
         _ => None,
     };
+    let (head, tail, hidden) = match preview {
+        Preview::All => (body, &body[..0], 0),
+        Preview::Rows(n) => {
+            if body.len() <= 2 * n {
+                (body, &body[..0], 0)
+            } else {
+                (&body[..n], &body[body.len() - n..], body.len() - 2 * n)
+            }
+        }
+    };
     FoldBody {
         restore_head,
-        rows: body[..take].to_vec(),
+        rows: head.to_vec(),
+        tail: tail.to_vec(),
         hidden,
     }
 }
@@ -172,14 +187,23 @@ mod tests {
     }
 
     #[test]
-    fn shown_budget_reports_the_hidden_tail() {
-        let raw = "head\na\nb\nc";
+    fn the_budget_keeps_head_and_tail_and_counts_the_middle() {
+        // Middle truncation (codex borrow, 2026-11-28): Rows(n) = n head +
+        // n tail — the failure tail is on screen at every tier.
+        let raw = "head\na\nb\nc\nd\ne\nf";
         let fold = folded_body(raw, MetaHead::Whole, Preview::Rows(2));
         assert_eq!(fold.rows, vec!["a", "b"]);
-        assert_eq!(fold.hidden, 1);
+        assert_eq!(fold.tail, vec!["e", "f"]);
+        assert_eq!(fold.hidden, 2); // c, d sit between the markers
+        // A body that fits the head+tail budget shows whole — no split, no
+        // gap marker.
+        let fit = folded_body("head\na\nb\nc", MetaHead::Whole, Preview::Rows(2));
+        assert_eq!(fit.rows, vec!["a", "b", "c"]);
+        assert_eq!(fit.tail, Vec::<&str>::new());
+        assert_eq!(fit.hidden, 0);
         // A budget past the end is clamped, never more hidden than there is.
         let all = folded_body(raw, MetaHead::Whole, Preview::Rows(99));
-        assert_eq!(all.rows.len(), 3);
+        assert_eq!(all.rows.len(), 6);
         assert_eq!(all.hidden, 0);
     }
 
