@@ -165,26 +165,9 @@ impl<S> StreamState<S> {
         let wrapped: Vec<String> = self.tail_wrap.lines().to_vec();
         self.tail_wrap.reset();
 
-        // Short segment: legacy per-line commit (no detail).
-        if wrapped.len() <= 2 {
-            let mut out = Vec::with_capacity(wrapped.len());
-            for (i, line) in wrapped.iter().enumerate() {
-                let text = if i == 0 {
-                    format!("{agent_prefix}{line}")
-                } else {
-                    line.clone()
-                };
-                out.push(OutputLine {
-                    spans: None,
-                    original: if i == 0 { Some(original.clone()) } else { None },
-                    detail: None,
-                    text,
-                    kind: LineKind::Thought,
-                    tool_state: None,
-                });
-            }
-            return out;
-        }
+        // Every settled segment folds (2026-11-28): 思考只以折叠形态存在——
+        // loose gray blips read as unidentified noise；adjacent segments coalesce at the commit seam
+        // (design: consecutive thoughts coalesce，no visible row between means one fold, never two summaries).
 
         // Long segment: one folded line. `text` is the first-line preview
         // (style-blind plain text for copy/frame capture); the summary line
@@ -222,6 +205,7 @@ impl<S> StreamState<S> {
             text: first,
             kind: LineKind::Thought,
             tool_state: None,
+            process: false,
         }]
     }
 
@@ -252,6 +236,7 @@ impl<S> StreamState<S> {
             text,
             kind: LineKind::Normal,
             tool_state: None,
+            process: false,
         }]
     }
 }
@@ -370,14 +355,18 @@ mod tests {
         }
     }
 
+    /// protects: 短段也折 (**2026-11-28 reversal** of the legacy loose rows —
+    /// user decision: 思考只以折叠形态存在). A one-line blip folds into one
+    /// summary row; loose gray lines read as unidentified noise.
+    /// fails_when: a short segment leaks loose thought rows.
     #[test]
-    fn short_thought_keeps_plain_lines() {
+    fn short_segments_fold_too() {
         let mut st: StreamState = StreamState::new(100);
         st.push_thought("hmm ok", None);
         let flushed = st.flush();
-        assert_eq!(flushed.len(), 1);
-        assert!(flushed[0].detail.is_none(), "short thought: legacy shape");
-        assert_eq!(flushed[0].text, "hmm ok");
+        assert_eq!(flushed.len(), 1, "one fold row, not loose lines");
+        assert!(matches!(flushed[0].detail, Some(LineDetail::Folded { .. })));
+        assert_eq!(flushed[0].kind, LineKind::Thought);
     }
 
     #[test]
@@ -392,15 +381,17 @@ mod tests {
         assert_eq!(flushed[0].kind, LineKind::Normal);
     }
 
+    /// protects: the old 2-line boundary is gone with the reversal above —
+    /// every segment folds, including the exact-two-liners.
+    /// fails_when: the boundary leaks two loose rows again.
     #[test]
-    fn exactly_two_wrapped_lines_stay_legacy() {
+    fn exactly_two_wrapped_lines_fold() {
         let mut st: StreamState = StreamState::new(20);
         let body = "x".repeat(40); // wraps to exactly 2 lines
         st.push_thought(&body, None);
         let flushed = st.flush();
-        assert_eq!(flushed.len(), 2, "boundary: 2 lines = legacy shape");
-        assert!(flushed.iter().all(|l| l.detail.is_none()));
-        assert_eq!(flushed[0].original.as_deref(), Some(body.as_str()));
+        assert_eq!(flushed.len(), 1, "boundary: folds like any segment");
+        assert!(matches!(flushed[0].detail, Some(LineDetail::Folded { .. })));
     }
 
     #[test]

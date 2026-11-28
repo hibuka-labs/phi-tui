@@ -87,6 +87,20 @@ impl Viewport {
         self.set_visible_inner(total, height, preferred_head, true);
     }
 
+    /// Pin the view to the tail (钉尾): a tail-anchored overlay (the live
+    /// thinking box) sits on the last rows and must stay inside the window.
+    /// An outstanding tail-shrink hold — which freezes the head after a
+    /// collapse and drops `follow_bottom` — must not strand those rows
+    /// outside the window (the box then draws one frame and blanks the
+    /// next). Callers pin only while the reader is at the bottom already
+    /// (`scroll_offset == 0`): a deliberately scrolled-away reader is never
+    /// yanked back.
+    pub fn pin_tail(&mut self) {
+        self.held_head = None;
+        self.follow_bottom = true;
+        self.scroll_offset = 0;
+    }
+
     /// [`Self::set_visible_anchored`] for a frame whose totals changed by a
     /// mid-flow MOVE (rows removed mid-buffer and re-appended at the tail —
     /// the plan block's re-paste). A move is never a tail shrink, so the
@@ -332,6 +346,26 @@ impl Default for Viewport {
 
 #[cfg(test)]
 mod tests {
+    /// protects: 钉尾 releases a tail-shrink hold and puts the window back on
+    /// the tail — the live thinking box's rows are the tail, and a frozen
+    /// head from an earlier collapse must not strand them outside (the
+    /// box-then-blank flicker). fails_when: the hold survives pin_tail or
+    /// the window stops short of the tail.
+    #[test]
+    fn pin_tail_releases_the_hold_and_follows_the_tail() {
+        let mut vp = Viewport::new();
+        vp.set_visible(100, 10);
+        vp.set_visible(93, 10); // tail shrink: the hold engages, follow drops
+        assert!(vp.held_head.is_some(), "hold engaged");
+        assert!(!vp.follow_bottom, "follow dropped by the hold");
+        vp.pin_tail();
+        assert!(vp.held_head.is_none(), "hold released");
+        assert!(vp.follow_bottom);
+        assert_eq!(vp.scroll_offset, 0);
+        let w = vp.window_range(93, 10);
+        assert_eq!(w.end, 93, "the window ends at the tail");
+    }
+
     use super::*;
 
     #[test]

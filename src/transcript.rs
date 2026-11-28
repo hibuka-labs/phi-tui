@@ -131,6 +131,7 @@ impl<S> Transcript<S> {
                 text: line,
                 kind: LineKind::System,
                 tool_state: None,
+                process: false,
             });
         }
     }
@@ -148,6 +149,7 @@ impl<S> Transcript<S> {
             original: None,
             detail: None,
             tool_state: None,
+            process: false,
         });
     }
 
@@ -167,6 +169,7 @@ impl<S> Transcript<S> {
                 text: display,
                 kind: LineKind::User,
                 tool_state: None,
+                process: false,
             });
         }
     }
@@ -264,6 +267,7 @@ impl<S> Transcript<S> {
                     original: if j == 0 { Some(original.clone()) } else { None },
                     detail: None,
                     tool_state: None,
+                    process: false,
                 });
             }
         }
@@ -294,6 +298,7 @@ mod tests {
             text: text.to_string(),
             kind: LineKind::Plan,
             tool_state: None,
+            process: false,
         }
     }
 
@@ -411,6 +416,7 @@ mod tests {
             text: "prose with markdown **bold**".to_string(),
             kind: LineKind::Normal,
             tool_state: None,
+            process: false,
         });
         t.set_wrap_width(20);
         assert_eq!(texts(&t), vec!["prose with markdown **bold**"]);
@@ -480,6 +486,7 @@ mod tests {
             text: "standalone status".to_string(),
             kind: LineKind::System,
             tool_state: None,
+            process: false,
         });
         t.set_wrap_width(7);
         assert_eq!(texts(&t), vec!["0123456", "789abc", "standalone status"]);

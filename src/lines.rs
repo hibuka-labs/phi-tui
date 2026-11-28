@@ -177,6 +177,11 @@ pub struct OutputLine<S = ()> {
     /// as the call moves through its lifecycle, and lets `ToolCallFinished`
     /// find the row to update in place. Glyphs and colours are the product's.
     pub tool_state: Option<ToolState>,
+    /// A process (mechanics) row: the default view does not draw it and
+    /// audit surfaces do. Pure display — the row is committed like any other
+    /// (rendering filters, the record never does), and no tool behavior
+    /// reads this flag.
+    pub process: bool,
 }
 
 impl<S> Default for OutputLine<S> {
@@ -188,6 +193,7 @@ impl<S> Default for OutputLine<S> {
             original: None,
             detail: None,
             tool_state: None,
+            process: false,
         }
     }
 }
