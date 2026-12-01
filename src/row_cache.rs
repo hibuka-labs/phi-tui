@@ -75,9 +75,12 @@ impl<R> RowCache<R> {
     }
 
     /// Set or replace one line's rows. Appending (`line == line_count`) or
-    /// replacing in place — a replace must keep the same row count (the
-    /// count is the layout's ground truth; a different count is a splice and
-    /// belongs to a fresh cache).
+    /// replacing in place. A replace MAY change the row count: an in-place
+    /// edit re-wraps, or a tool settle swaps the line's detail block (a
+    /// `write_file` overwrite trades a folded preview for a full diff), and
+    /// the prefix re-slices so every offset follows. What may NOT move
+    /// underneath the cache is the LINE SEQUENCE — a splice that shifts
+    /// indices belongs to `clear`/`drain_front`, not here.
     pub fn set_rows(&mut self, line: usize, rows: Vec<R>) {
         let n = rows.len();
         if line == self.entries.len() {
@@ -91,11 +94,6 @@ impl<R> RowCache<R> {
             debug_assert!(
                 line < self.entries.len(),
                 "set_rows only appends or replaces"
-            );
-            debug_assert_eq!(
-                self.row_counts.get(line).copied().unwrap_or(n),
-                n,
-                "a replace keeps its row count; a different count is a splice"
             );
             if let Some(old) = self.entries[line].take() {
                 self.cached_rows -= old.len();
@@ -287,6 +285,31 @@ mod tests {
         assert_eq!(c.total_rows(), 2);
         assert_eq!(c.rows_at(0), Some(&["x0", "x1"][..]));
         assert_eq!(c.cached_rows(), 2);
+    }
+
+    /// protects: an in-place edit may re-render its line into a DIFFERENT
+    /// number of rows — a wrap grows, or a tool settle swaps a folded block
+    /// for a full diff. The prefix re-slices and the offsets follow.
+    /// fails_when: the replace asserts on the row-count change (the assert
+    /// that panicked every draw after a `write_file` overwrite settle —
+    /// session 20261202_e83f6cd8, 758 caught draw panics).
+    #[test]
+    fn a_replace_may_change_the_row_count() {
+        let mut c: RowCache<&'static str> = RowCache::new();
+        c.push_line(vec!["a"]); // rows 0..1
+        c.push_line(vec!["b0", "b1"]); // rows 1..3
+        // Grow: the re-render wraps into three rows.
+        c.set_rows(0, vec!["a0", "a1", "a2"]);
+        assert_eq!(c.total_rows(), 5);
+        assert_eq!(c.locate(2), (0, 2));
+        assert_eq!(c.locate(3), (1, 0), "the neighbor slides down");
+        assert_eq!(c.cached_rows(), 5);
+        // Shrink: the re-render collapses back to one row.
+        c.set_rows(0, vec!["a"]);
+        assert_eq!(c.total_rows(), 3);
+        assert_eq!(c.locate(0), (0, 0));
+        assert_eq!(c.locate(1), (1, 0));
+        assert_eq!(c.cached_rows(), 3);
     }
 
     #[test]
