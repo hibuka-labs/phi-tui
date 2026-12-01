@@ -127,6 +127,15 @@ impl VisualMap {
         self.texts.len()
     }
 
+    /// Drop rows past `len`. The frame seam reuses one map across frames: the
+    /// committed head stands and the per-frame tail re-appends. Clamps at the
+    /// current length (a longer `len` is a no-op).
+    pub fn truncate(&mut self, len: usize) {
+        self.to_output.truncate(len);
+        self.texts.truncate(len);
+        self.seams.truncate(len);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.texts.is_empty()
     }
@@ -247,6 +256,27 @@ mod tests {
         assert_eq!(m.output_at(0), Some(7));
         assert_eq!(m.output_at(1), Some(UNSELECTABLE));
         assert_eq!(m.texts(), ["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn truncate_drops_tail_rows_keeps_head() {
+        // The frame seam reuses one map across frames: the committed head
+        // stands, the per-frame tail is truncated and re-appended.
+        let mut m = VisualMap::new();
+        m.push_mapped(0, "a".into());
+        m.push_mapped(1, "b".into());
+        m.push_unselectable("tail".into());
+        m.truncate(2);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m.output_at(0), Some(0));
+        assert_eq!(m.output_at(1), Some(1));
+        assert_eq!(m.texts(), ["a".to_string(), "b".to_string()]);
+        m.truncate(0);
+        assert_eq!(m.len(), 0);
+        // Truncating past the end is a no-op clamp, never a panic.
+        m.push_mapped(0, "x".into());
+        m.truncate(99);
+        assert_eq!(m.len(), 1);
     }
 
     #[test]

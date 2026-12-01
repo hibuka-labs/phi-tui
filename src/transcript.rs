@@ -71,6 +71,48 @@ pub struct Transcript<S = ()> {
     /// Dynamic wrap width for output lines, updated each frame to match the
     /// terminal width. Keeps output and composer widths aligned.
     wrap_width: usize,
+    /// Monotonic revision: every mutation bumps it; reads never do. A render
+    /// cache keys on it to know whether its build is stale.
+    rev: u64,
+    /// How the content changed since the last [`Self::take_dirty`]: the
+    /// render seam picks an update strategy (append / re-render rows /
+    /// full relayout) from this. Structural changes (splice, re-wrap) shift
+    /// row indices and poison any index-keyed cache; row edits name their
+    /// rows so only those re-render.
+    dirty: Dirty,
+}
+
+/// How the transcript changed since the last drain. Combining rule:
+/// structural absorbs everything; row sets merge; pure appends need no
+/// marking (the consumer compares lengths).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dirty {
+    /// Nothing changed (or the consumer already drained).
+    Clean,
+    /// These rows changed in place (a tool row's glyph settled, a diff's
+    /// line numbers got fixed up). Row COUNTS are unchanged.
+    Rows(Vec<usize>),
+    /// Structure moved: a splice re-indexed rows, a re-wrap re-flowed them.
+    /// Every index-keyed cache entry is suspect.
+    Structural,
+}
+
+impl Dirty {
+    fn merge_in(&mut self, other: Dirty) {
+        let mine = std::mem::replace(self, Dirty::Clean);
+        *self = match (mine, other) {
+            (Dirty::Structural, _) | (_, Dirty::Structural) => Dirty::Structural,
+            (Dirty::Rows(mut a), Dirty::Rows(b)) => {
+                a.extend(b);
+                a.sort_unstable();
+                a.dedup();
+                Dirty::Rows(a)
+            }
+            (Dirty::Rows(a), _) => Dirty::Rows(a),
+            (_, Dirty::Rows(b)) => Dirty::Rows(b),
+            _ => Dirty::Clean,
+        };
+    }
 }
 
 impl<S> Transcript<S> {
@@ -80,7 +122,43 @@ impl<S> Transcript<S> {
             plan_range: None,
             index_moves: Vec::new(),
             wrap_width: DEFAULT_WRAP_WIDTH,
+            rev: 0,
+            dirty: Dirty::Clean,
         }
+    }
+
+    /// Mutation revision: changes on every content mutation, stable across
+    /// reads. The renderer rebuilds its committed cache only when this moves.
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    /// Mark a mutation. Every mutating entry point ends here.
+    fn touch(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
+    }
+
+    /// Re-mark after an in-place edit of [`Self::output`] (the field is pub).
+    /// Structural: the edit may have moved rows, so every index-keyed cache
+    /// entry is suspect. Prefer [`Self::mark_row_mutated`] when the edit's
+    /// row is known and its count is unchanged.
+    pub fn mark_mutated(&mut self) {
+        self.touch();
+        self.dirty.merge_in(Dirty::Structural);
+    }
+
+    /// Mark one row as edited in place (glyph settled, numbers fixed up):
+    /// its rendering is stale and its row count is unchanged. The render
+    /// seam re-renders just these rows.
+    pub fn mark_row_mutated(&mut self, idx: usize) {
+        self.touch();
+        self.dirty.merge_in(Dirty::Rows(vec![idx]));
+    }
+
+    /// Drain how the content changed since the last call (the render seam's
+    /// update strategy). Leaves the transcript at [`Dirty::Clean`].
+    pub fn take_dirty(&mut self) -> Dirty {
+        std::mem::replace(&mut self.dirty, Dirty::Clean)
     }
 
     pub fn len(&self) -> usize {
@@ -94,11 +172,13 @@ impl<S> Transcript<S> {
     /// Append one committed line.
     pub fn push(&mut self, line: OutputLine<S>) {
         self.output.push(line);
+        self.touch();
     }
 
     /// Append committed lines (e.g. flushed streaming text).
     pub fn extend(&mut self, lines: Vec<OutputLine<S>>) {
         self.output.extend(lines);
+        self.touch();
     }
 
     /// Current output wrap width (columns).
@@ -116,6 +196,8 @@ impl<S> Transcript<S> {
         let old_width = self.wrap_width;
         self.wrap_width = width;
         self.rewrap_output(old_width);
+        self.touch();
+        self.dirty.merge_in(Dirty::Structural);
     }
 
     /// Append a system/banner line (welcome, workspace, log path).
@@ -134,6 +216,7 @@ impl<S> Transcript<S> {
                 process: false,
             });
         }
+        self.touch();
     }
 
     /// Append one pre-styled line verbatim (a generic "styled header" entry,
@@ -151,6 +234,7 @@ impl<S> Transcript<S> {
             tool_state: None,
             process: false,
         });
+        self.touch();
     }
 
     /// Echo the user's submitted message into the transcript, so the frame log
@@ -172,12 +256,14 @@ impl<S> Transcript<S> {
                 process: false,
             });
         }
+        self.touch();
     }
 
     /// Forget the tracked plan block. Called at each turn start so the next
     /// plan appends instead of replacing the previous turn's block.
     pub fn clear_plan(&mut self) {
         self.plan_range = None;
+        self.touch();
     }
 
     /// Replace the previous anchored block (the plan block): the old block is
@@ -198,6 +284,24 @@ impl<S> Transcript<S> {
         let start = self.output.len();
         self.output.extend(block);
         self.plan_range = Some(start..start + new_len);
+        self.touch();
+        self.dirty.merge_in(Dirty::Structural);
+    }
+
+    /// The scrollback fuse: drop the OLDEST `n` lines from the head. The
+    /// removal is recorded in [`Self::index_moves`] so scroll anchors
+    /// translate instead of jumping (design §5.2); the session log keeps the
+    /// full record regardless. Structural — indices shifted.
+    pub fn drain_front(&mut self, n: usize) -> usize {
+        let n = n.min(self.output.len());
+        if n == 0 {
+            return 0;
+        }
+        self.output.drain(..n);
+        self.index_moves.push(0..n);
+        self.touch();
+        self.dirty.merge_in(Dirty::Structural);
+        n
     }
 
     /// Drain the output-index ranges removed since the last call (each in
@@ -490,5 +594,97 @@ mod tests {
         });
         t.set_wrap_width(7);
         assert_eq!(texts(&t), vec!["0123456", "789abc", "standalone status"]);
+    }
+
+    #[test]
+    fn rev_bumps_on_every_mutation() {
+        let mut t = Transcript::new();
+        let r0 = t.rev();
+        t.push(OutputLine::new("a", LineKind::Normal));
+        assert_ne!(t.rev(), r0, "push must bump rev");
+        let r1 = t.rev();
+        t.extend(vec![OutputLine::new("b", LineKind::Normal)]);
+        assert_ne!(t.rev(), r1, "extend must bump rev");
+        let r2 = t.rev();
+        t.set_wrap_width(80);
+        assert_ne!(t.rev(), r2, "rewrap must bump rev");
+        let r3 = t.rev();
+        t.push_system("sys");
+        assert_ne!(t.rev(), r3, "push_system must bump rev");
+        let r4 = t.rev();
+        t.push_user("user");
+        assert_ne!(t.rev(), r4, "push_user must bump rev");
+        let r5 = t.rev();
+        t.push_styled_line("styled".to_string(), vec![]);
+        assert_ne!(t.rev(), r5, "push_styled_line must bump rev");
+        let r6 = t.rev();
+        t.clear_plan();
+        assert_ne!(t.rev(), r6, "clear_plan must bump rev");
+        let r7 = t.rev();
+        t.replace_plan(vec![plan_line("p")]);
+        assert_ne!(t.rev(), r7, "replace_plan must bump rev");
+        let r8 = t.rev();
+        assert_eq!(t.rev(), r8, "reads never bump rev");
+        assert_eq!(t.take_index_moves(), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(t.rev(), r8, "take_index_moves is a read");
+    }
+
+    #[test]
+    fn mark_mutated_bumps_rev() {
+        let mut t: Transcript = Transcript::new();
+        t.push(OutputLine::new("a", LineKind::Normal));
+        let r = t.rev();
+        t.output[0].text = "settled in place".to_string();
+        t.mark_mutated();
+        assert_ne!(t.rev(), r, "in-place edits must be marked");
+    }
+
+    #[test]
+    fn drain_front_records_moves_and_structure() {
+        let mut t: Transcript = Transcript::new();
+        for i in 0..5 {
+            t.push(OutputLine::new(format!("l{i}"), LineKind::Normal));
+        }
+        let dropped = t.drain_front(2);
+        assert_eq!(dropped, 2);
+        assert_eq!(t.len(), 3);
+        assert_eq!(
+            t.take_index_moves(),
+            vec![0..2],
+            "anchors translate through the drain"
+        );
+        assert_eq!(t.take_dirty(), Dirty::Structural, "indices shifted");
+        // Over-drain clamps; empty is a no-op.
+        assert_eq!(t.drain_front(99), 3);
+        assert_eq!(t.drain_front(1), 0);
+    }
+
+    #[test]
+    fn dirty_channels_separate_appends_rows_and_structure() {
+        let mut t: Transcript = Transcript::new();
+        // Pure appends need no marking: the consumer compares lengths.
+        t.push(OutputLine::new("a", LineKind::Normal));
+        t.push(OutputLine::new("b", LineKind::Normal));
+        assert_eq!(t.take_dirty(), Dirty::Clean);
+        assert_eq!(t.take_dirty(), Dirty::Clean, "drain leaves Clean");
+
+        // A row edit names its row and merges.
+        t.mark_row_mutated(1);
+        t.mark_row_mutated(0);
+        assert_eq!(t.take_dirty(), Dirty::Rows(vec![0, 1]));
+        assert_eq!(t.take_dirty(), Dirty::Clean);
+
+        // Structural absorbs everything.
+        t.mark_row_mutated(0);
+        t.mark_mutated();
+        assert_eq!(t.take_dirty(), Dirty::Structural);
+        t.replace_plan(vec![plan_line("p")]);
+        assert_eq!(t.take_dirty(), Dirty::Structural);
+        t.set_wrap_width(40);
+        assert_eq!(t.take_dirty(), Dirty::Structural);
+
+        // A row edit after a drain is just rows again.
+        t.mark_row_mutated(3);
+        assert_eq!(t.take_dirty(), Dirty::Rows(vec![3]));
     }
 }

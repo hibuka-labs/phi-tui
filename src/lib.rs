@@ -41,6 +41,7 @@ pub mod markdown;
 pub mod mention;
 pub mod picker;
 pub mod popup_list;
+pub mod row_cache;
 pub mod selection;
 pub mod stream;
 pub mod tail_panel;
