@@ -16,8 +16,11 @@
 //! product renderer; this type only keeps the books. Products push rows in
 //! render order and read the mapping back for hit-testing, anchoring and copy.
 
-/// Output index for rows with no committed output line: streaming tail, live
-/// thought rows, panel placeholders. Not selectable, not anchorable.
+/// Marker for a visual row that belongs to no committed output line
+/// (streaming tail, live panel placeholder). It owns no block bounds and is
+/// never a scroll anchor; two adjacent marked rows rejoin at their seam only
+/// when the seam says so (so different sources never glue together). Which
+/// rows a press may anchor on is the product layer's policy, not this mark's.
 pub const UNSELECTABLE: usize = usize::MAX;
 
 /// Where the window head sat inside its block on the previous frame: the
@@ -118,9 +121,19 @@ impl VisualMap {
     }
 
     /// Append one visual row that belongs to no output line (streaming tail,
-    /// live panel placeholder): [`UNSELECTABLE`], never anchors selection.
+    /// live panel placeholder): [`UNSELECTABLE`], no block bounds, never a
+    /// scroll anchor. Hard break at the seam — use
+    /// [`Self::push_unselectable_seamed`] for soft-wrapped rows so copy
+    /// rejoins what the wrap split.
     pub fn push_unselectable(&mut self, text: String) {
-        self.push_mapped(UNSELECTABLE, text);
+        self.push_unselectable_seamed(text, Seam::Break);
+    }
+
+    /// [`Self::push_unselectable`] with the row's copy seam (how it joins the
+    /// previous row): [`Seam::Space`] / [`Seam::Glue`] rows are soft-wrap
+    /// continuations and copy re-joins them without a fabricated break.
+    pub fn push_unselectable_seamed(&mut self, text: String, seam: Seam) {
+        self.push_seamed(UNSELECTABLE, text, seam);
     }
 
     pub fn len(&self) -> usize {
@@ -157,8 +170,8 @@ impl VisualMap {
     }
 
     /// The inclusive visual-row span of the output line's block around `row`
-    /// (a logical line can expand to many visual rows). `None` for
-    /// unselectable rows and out-of-range rows.
+    /// (a logical line can expand to many visual rows). `None` for rows with
+    /// no output line and out-of-range rows.
     pub fn block_bounds(&self, row: usize) -> Option<(usize, usize)> {
         let out = *self.to_output.get(row)?;
         if out == UNSELECTABLE {
