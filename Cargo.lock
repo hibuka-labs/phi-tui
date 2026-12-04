@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "phi-tui"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "crossterm 0.28.1",
  "pulldown-cmark",
