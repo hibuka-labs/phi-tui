@@ -58,7 +58,18 @@ pub fn one_line(s: &str, max: usize) -> String {
     if flat.chars().count() <= max {
         flat
     } else {
-        flat.chars().take(max.saturating_sub(3)).collect::<String>() + "..."
+        let mut out: String = flat.chars().take(max.saturating_sub(3)).collect();
+        // A char-count cut can split an emoji cluster in half; drop the
+        // orphan marks so the preview never carries a partial cluster (the
+        // terminal draws those as keycap boxes — see `take_width_prefix`).
+        while out
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.width().unwrap_or(0) == 0)
+        {
+            out.pop();
+        }
+        out + "..."
     }
 }
 
@@ -137,6 +148,12 @@ fn display_width(s: &str) -> usize {
 }
 
 /// Longest char-boundary prefix of `s` that fits in `budget` columns.
+///
+/// Cluster-safe: zero-width marks after the cut belong to the base char
+/// before it, so they ride along for free — a prefix must never end with a
+/// partial emoji cluster (`"1\u{FE0F}"` of a `1\u{FE0F}\u{20E3}` keycap).
+/// The orphan half prints as a keycap box on the terminal, and its cell width
+/// disagrees with the drawn glyph, leaving stale cells the diff never clears.
 fn take_width_prefix(s: &str, budget: usize) -> &str {
     let mut used = 0usize;
     let mut end = 0usize;
@@ -148,6 +165,14 @@ fn take_width_prefix(s: &str, budget: usize) -> &str {
         used += cw;
         end = i + c.len_utf8();
     }
+    // Pull in the zero-width marks stranded after the cut (0 columns).
+    while end < s.len() {
+        let c = s[end..].chars().next().expect("end is a char boundary");
+        if c.width().unwrap_or(0) != 0 {
+            break;
+        }
+        end += c.len_utf8();
+    }
     &s[..end]
 }
 
@@ -157,6 +182,11 @@ fn take_width_prefix(s: &str, budget: usize) -> &str {
 /// yields an empty final component that would otherwise satisfy the fit check
 /// on its own and collapse the row to a bare `sep`. When no component fits,
 /// falls back to a plain char-level tail that fills the budget.
+///
+/// Cluster-safe: a cut between a base char and its zero-width marks would
+/// open the tail with the orphan half of an emoji cluster (the keycap-box
+/// artifact), so orphan marks at the tail start are dropped — their base is
+/// on the head side and keeps its own rendering.
 fn take_tail(s: &str, budget: usize, sep: Option<char>) -> String {
     if let Some(sep) = sep
         && budget >= 2
@@ -182,7 +212,7 @@ fn take_tail(s: &str, budget: usize, sep: Option<char>) -> String {
             parts.reverse();
             let mut out = String::from(sep);
             out.push_str(&parts.join(&sep.to_string()));
-            return out;
+            return strip_leading_marks(&out).to_string();
         }
     }
     // Degrade: fill the budget with the plain tail.
@@ -196,7 +226,19 @@ fn take_tail(s: &str, budget: usize, sep: Option<char>) -> String {
         used += cw;
         start = i;
     }
-    s[start..].to_string()
+    strip_leading_marks(&s[start..]).to_string()
+}
+
+/// Drop zero-width orphan marks at the front of `s` (see [`take_tail`]).
+fn strip_leading_marks(s: &str) -> &str {
+    let mut start = 0usize;
+    for (i, c) in s.char_indices() {
+        if c.width().unwrap_or(0) != 0 {
+            break;
+        }
+        start = i + c.len_utf8();
+    }
+    &s[start..]
 }
 
 /// Wrap one styled line to `width` display columns, keeping every span's
@@ -512,6 +554,64 @@ mod tests {
     use super::*;
     use ratatui::layout::Alignment;
     use ratatui::style::{Color, Modifier, Style};
+
+    /// True when `s` carries a torn keycap: a `U+20E3` outside a whole
+    /// `<base>\u{FE0F}\u{20E3}` cluster. A loose `U+20E3` prints as a
+    /// keycap box on the terminal (2026-11-30 artifact).
+    fn has_orphan_marks(s: &str) -> bool {
+        let chars: Vec<char> = s.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            if c != '\u{20E3}' {
+                continue;
+            }
+            let whole = i >= 2 && chars[i - 1] == '\u{FE0F}' && chars[i - 2] != '\u{20E3}';
+            if !whole {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A keycap cluster must survive every elision cut intact — either the
+    /// whole `1\u{FE0F}\u{20E3}` lands on one side, or no half of it leaks
+    /// out as an orphan mark (the source of the stray keycap boxes).
+    #[test]
+    fn elide_cuts_never_split_keycap_clusters() {
+        let s = "execute 1\u{FE0F}\u{20E3} docs end";
+        for budget in 0..=display_width(s) + 2 {
+            let head = elide(s, budget, Elide::Head);
+            let tail = elide(s, budget, Elide::Tail { sep: None });
+            let sep_tail = elide(s, budget, Elide::Tail { sep: Some(' ') });
+            let mid = elide_head_tail(s, budget, budget);
+            for out in [&head, &tail, &sep_tail, &mid] {
+                assert!(
+                    !has_orphan_marks(out),
+                    "budget {budget} split the keycap: {out:?}"
+                );
+            }
+        }
+    }
+
+    /// Regression probe against the probe itself: a whole keycap is not a
+    /// false positive, a torn one is caught.
+    #[test]
+    fn orphan_mark_detector_has_teeth() {
+        assert!(!has_orphan_marks("1\u{FE0F}\u{20E3} ok"));
+        assert!(has_orphan_marks("\u{FE0F}\u{20E3} ok"));
+        assert!(has_orphan_marks("\u{20E3} ok"));
+        assert!(has_orphan_marks("1\u{FE0F}\u{20E3}\u{20E3} ok"));
+    }
+
+    /// `one_line` cuts by chars; a cut inside a cluster used to leave the
+    /// orphan marks glued to the preview end.
+    #[test]
+    fn one_line_never_leaves_partial_clusters() {
+        let s = "ab 1\u{FE0F}\u{20E3} cdefghij";
+        for max in 0..=s.len() + 2 {
+            let out = one_line(s, max);
+            assert!(!has_orphan_marks(&out), "max {max} tore a cluster: {out:?}");
+        }
+    }
 
     #[test]
     fn wrap_preserves_blank_lines_and_hard_wraps() {
