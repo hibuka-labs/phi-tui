@@ -4,6 +4,40 @@ All notable changes to phi-tui.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-04
+
+### Added
+- **The row cache, the dirty channels and the scrollback fuse.** `RowCache`
+  materializes a line's rows on demand instead of keeping every row alive:
+  the transcript can hold far more lines than it keeps rows, and the cache's
+  budget decides how many. The dirty channels say WHICH part of the
+  transcript changed, and the scrollback fuse keeps the tail from being
+  recomputed on every turn.
+
+- **A head+tail fold preview, and an elide that cuts the middle.** A long
+  value can be shown as its head and its tail with the middle elided, which
+  is the shape that keeps both ends readable; `elide_head_tail` is the
+  function behind it.
+
+- **Process rows and settled thought folds.** The line model can carry a
+  process row (a run with its own output) and a thought that has settled
+  into a fold — the display-axis groundwork the product shell renders on.
+
+### Fixed
+- **An elision cut never tears an emoji cluster.** A cut in the middle of a
+  grapheme cluster produced a broken glyph; the cut now lands on a cluster
+  boundary and pulls the marks that belong to the base character back in.
+  Four tests pin it, one of them a probe of the probe (a whole keycap is not
+  a false positive).
+
+- **A seam-carrying no-output row leaves the hit policy to the product.** The
+  library was deciding on the product's behalf whether a row with no output
+  but a seam counts as a hit.
+
+- **A row replace may re-render into a different row count.** Replacing a
+  row is allowed to change how many rows it occupies; the layout no longer
+  assumes a replacement is one-for-one.
+
 ## [0.5.1] - 2026-11-27
 
 ### Changed
