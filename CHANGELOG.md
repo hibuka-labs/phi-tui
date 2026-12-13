@@ -4,6 +4,12 @@ All notable changes to phi-tui.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-13
+
+### Added
+- `line_row_count` for wrap/row-cache consumers
+
+
 ## [0.6.0] - 2026-12-04
 
 ### Added
