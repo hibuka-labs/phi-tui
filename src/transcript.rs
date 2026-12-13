@@ -219,6 +219,26 @@ impl<S> Transcript<S> {
         self.touch();
     }
 
+    /// Append one markdown block, rendered at display time (not here).
+    ///
+    /// One [`OutputLine`] of [`LineKind::Normal`] with `original = Some(text)`,
+    /// the same channel AI prose uses — so the renderer's markdown path
+    /// (headings, lists, and the table renderer) applies verbatim. Unlike
+    /// [`Self::push_system`] this does **not** pre-wrap: the renderer owns
+    /// layout, and a table must be allowed to draw its own frame.
+    pub fn push_markdown(&mut self, text: &str) {
+        self.output.push(OutputLine {
+            text: text.to_string(),
+            kind: LineKind::Normal,
+            spans: None,
+            original: Some(text.to_string()),
+            detail: None,
+            tool_state: None,
+            process: false,
+        });
+        self.touch();
+    }
+
     /// Append one pre-styled line verbatim (a generic "styled header" entry,
     /// e.g. a startup banner's runs): **no** soft-wrap (the wordmark must stay
     /// whole; ratatui clips on narrow terminals), no re-wrap on width change
@@ -415,6 +435,21 @@ mod tests {
         assert_eq!(t.output[0].original.as_deref(), Some("hello world"));
         assert!(t.output[1].original.is_none());
         assert_eq!(t.output[0].kind, LineKind::System);
+    }
+
+    #[test]
+    fn push_markdown_is_one_normal_raw_line() {
+        // A command answer routed through the markdown channel: one Normal
+        // line, `original` set (rendered at display time), NOT pre-wrapped —
+        // so the table renderer can draw the box.
+        let mut t = Transcript::<()>::new();
+        t.set_wrap_width(5);
+        let md = "| a | b |\n|---|---|\n| 1 | 2 |";
+        t.push_markdown(md);
+        assert_eq!(t.output.len(), 1, "one raw line, not pre-wrapped");
+        assert_eq!(t.output[0].kind, LineKind::Normal);
+        assert_eq!(t.output[0].text, md);
+        assert_eq!(t.output[0].original.as_deref(), Some(md));
     }
 
     #[test]
