@@ -8,9 +8,10 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
 /// Hard-wrap text to `width` display columns: split on existing newlines, then
-/// break over-long runs at char boundaries. Each char's width is its terminal
-/// column count (ASCII = 1, wide CJK = 2, combining marks = 0), so a line of
-/// Chinese wraps at the same visual width as a line of English.
+/// break over-long runs at cluster boundaries. Each cluster's width is its
+/// terminal column count (ASCII = 1, wide CJK = 2, a keycap = 2, trailing
+/// combining marks ride their base), so a line of Chinese wraps at the same
+/// visual width as a line of English.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     wrap_rows(text, width).into_iter().map(|(s, _)| s).collect()
 }
@@ -33,16 +34,17 @@ pub fn wrap_rows(text: &str, width: usize) -> Vec<(String, crate::visual::Seam)>
         let mut line = String::new();
         let mut col = 0usize;
         let mut seam = Seam::Break;
-        for c in raw.chars() {
-            let cw = c.width().unwrap_or(0);
-            // Break before a char that would overflow the line, unless the line
-            // is still empty (a single over-wide char still gets its own line).
+        for cluster in width_clusters(raw) {
+            let cw = display_width(cluster);
+            // Break before a cluster that would overflow the line, unless the
+            // line is still empty (a single over-wide cluster still gets its
+            // own line).
             if col + cw > width && !line.is_empty() {
                 out.push((std::mem::take(&mut line), seam));
                 col = 0;
                 seam = Seam::Glue;
             }
-            line.push(c);
+            line.push_str(cluster);
             col += cw;
         }
         out.push((line, seam));
@@ -143,35 +145,55 @@ pub fn pad_cols(s: &str, cols: usize) -> String {
 }
 
 /// Terminal columns used by `s`.
+///
+/// Measured like ratatui places cells: per width cluster (a visible char with
+/// the zero-width marks after it), via `str::width`. A keycap
+/// `1\u{FE0F}\u{20E3}` is 2 cells — a char-wise sum would count it 1 and rows
+/// packed to `width` overflow the pane (the tail is silently truncated at
+/// draw time).
 fn display_width(s: &str) -> usize {
-    s.chars().map(|c| c.width().unwrap_or(0)).sum()
+    use unicode_width::UnicodeWidthStr;
+    s.width()
 }
 
-/// Longest char-boundary prefix of `s` that fits in `budget` columns.
+/// Split `s` into width clusters: a visible char with the zero-width marks
+/// that follow it. A leading run of orphan marks is its own (zero-width)
+/// cluster — its base is elsewhere, so it must not ride along with the next
+/// visible char.
+fn width_clusters(s: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    for (i, c) in s.char_indices() {
+        if c.width().unwrap_or(0) > 0 {
+            if i > start {
+                out.push(&s[start..i]);
+            }
+            start = i;
+        }
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
+}
+
+/// Longest cluster-boundary prefix of `s` that fits in `budget` columns.
 ///
-/// Cluster-safe: zero-width marks after the cut belong to the base char
-/// before it, so they ride along for free — a prefix must never end with a
-/// partial emoji cluster (`"1\u{FE0F}"` of a `1\u{FE0F}\u{20E3}` keycap).
-/// The orphan half prints as a keycap box on the terminal, and its cell width
-/// disagrees with the drawn glyph, leaving stale cells the diff never clears.
+/// Cluster-safe: a cut lands between width clusters, so a prefix can never
+/// end with a partial emoji cluster (`"1\u{FE0F}"` of a
+/// `1\u{FE0F}\u{20E3}` keycap). The orphan half prints as a keycap box on
+/// the terminal, and its cell width disagrees with the drawn glyph, leaving
+/// stale cells the diff never clears.
 fn take_width_prefix(s: &str, budget: usize) -> &str {
     let mut used = 0usize;
     let mut end = 0usize;
-    for (i, c) in s.char_indices() {
-        let cw = c.width().unwrap_or(0);
+    for cluster in width_clusters(s) {
+        let cw = display_width(cluster);
         if used + cw > budget {
             break;
         }
         used += cw;
-        end = i + c.len_utf8();
-    }
-    // Pull in the zero-width marks stranded after the cut (0 columns).
-    while end < s.len() {
-        let c = s[end..].chars().next().expect("end is a char boundary");
-        if c.width().unwrap_or(0) != 0 {
-            break;
-        }
-        end += c.len_utf8();
+        end += cluster.len();
     }
     &s[..end]
 }
@@ -216,15 +238,16 @@ fn take_tail(s: &str, budget: usize, sep: Option<char>) -> String {
         }
     }
     // Degrade: fill the budget with the plain tail.
+    let clusters = width_clusters(s);
     let mut used = 0usize;
     let mut start = s.len();
-    for (i, c) in s.char_indices().rev() {
-        let cw = c.width().unwrap_or(0);
+    for cluster in clusters.into_iter().rev() {
+        let cw = display_width(cluster);
         if used + cw > budget {
             break;
         }
         used += cw;
-        start = i;
+        start -= cluster.len();
     }
     strip_leading_marks(&s[start..]).to_string()
 }
@@ -456,7 +479,7 @@ fn split_runs(spans: Vec<Span<'static>>) -> Vec<Vec<Span<'static>>> {
     runs
 }
 
-/// Hard-break a run that is wider than one row, at char boundaries, into
+/// Hard-break a run that is wider than one row, at cluster boundaries, into
 /// pieces of at most `width` columns. Styles ride along with their chars.
 fn hard_break_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
     let mut pieces: Vec<Vec<Span<'static>>> = Vec::new();
@@ -465,17 +488,17 @@ fn hard_break_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'st
 
     for span in spans {
         let mut buf = String::new();
-        for c in span.content.chars() {
-            let cw = c.width().unwrap_or(0);
-            // Break before a char that would overflow, unless the piece is
-            // still empty (a single over-wide char gets its own row) — the
+        for cluster in width_clusters(&span.content) {
+            let cw = display_width(cluster);
+            // Break before a cluster that would overflow, unless the piece is
+            // still empty (a single over-wide cluster gets its own row) — the
             // same rule `wrap` applies to plain strings.
             if col + cw > width && col > 0 {
                 piece.push(Span::styled(std::mem::take(&mut buf), span.style));
                 pieces.push(std::mem::take(&mut piece));
                 col = 0;
             }
-            buf.push(c);
+            buf.push_str(cluster);
             col += cw;
         }
         if !buf.is_empty() {
@@ -506,6 +529,14 @@ pub struct WrapCache {
     lines: Vec<String>,
     /// Display columns currently used by the last line.
     col: usize,
+    /// The tail cluster: placed so `lines()` shows it, but rolled back at the
+    /// next `extend` — a later delta may still extend it with combining marks
+    /// (a model stream can split `1\u{FE0F}\u{20E3}` across deltas), and the
+    /// join changes its width (`1` + VS16 is 2 cells, not 1).
+    open: String,
+    /// Where the open cluster landed: (line count before, col before, whether
+    /// it wrapped onto a fresh line).
+    open_at: Option<(usize, usize, bool)>,
 }
 
 impl WrapCache {
@@ -514,6 +545,8 @@ impl WrapCache {
             width: width.max(1),
             lines: vec![String::new()],
             col: 0,
+            open: String::new(),
+            open_at: None,
         }
     }
 
@@ -521,26 +554,65 @@ impl WrapCache {
         self.lines.clear();
         self.lines.push(String::new());
         self.col = 0;
+        self.open.clear();
+        self.open_at = None;
     }
 
     pub fn extend(&mut self, text: &str) {
-        for c in text.chars() {
-            if c == '\n' {
-                self.lines.push(String::new());
-                self.col = 0;
-                continue;
+        // Re-open the tail cluster: the new bytes may extend it.
+        let mut stream = std::mem::take(&mut self.open);
+        if let Some((line_count, col_before, wrapped)) = self.open_at.take() {
+            if wrapped {
+                self.lines.truncate(line_count);
+            } else {
+                let line = self.lines.last_mut().expect("non-empty");
+                line.truncate(line.len() - stream.len());
             }
-            let cw = c.width().unwrap_or(0);
-            // Break before a char that would overflow the line, unless the line
-            // is still empty (a single over-wide char still gets its own line) —
-            // mirrors `wrap`.
-            let last_empty = self.lines.last().is_none_or(|l| l.is_empty());
-            if self.col + cw > self.width && !last_empty {
-                self.lines.push(String::new());
-                self.col = 0;
+            self.col = col_before;
+        }
+        stream.push_str(text);
+
+        // A newline splits lines and closes any cluster — clusters never span
+        // it (same contract as `wrap`).
+        let mut units: Vec<&str> = Vec::new();
+        for (i, segment) in stream.split('\n').enumerate() {
+            if i > 0 {
+                units.push("\n");
             }
-            self.lines.last_mut().expect("non-empty").push(c);
-            self.col += cw;
+            units.extend(width_clusters(segment));
+        }
+        let last = units.len().saturating_sub(1);
+        for (i, unit) in units.iter().enumerate() {
+            self.place(unit, i == last && *unit != "\n");
+        }
+    }
+
+    /// Place one cluster (or a `"\n"` line break). With `open`, the cluster is
+    /// recorded for rollback — see [`WrapCache::extend`].
+    fn place(&mut self, unit: &str, open: bool) {
+        let col_before = self.col;
+        let line_count = self.lines.len();
+        if unit == "\n" {
+            self.lines.push(String::new());
+            self.col = 0;
+            return;
+        }
+        let cw = display_width(unit);
+        // Break before a cluster that would overflow the line, unless the line
+        // is still empty (a single over-wide cluster still gets its own line) —
+        // mirrors `wrap`.
+        let last_empty = self.lines.last().is_none_or(|l| l.is_empty());
+        let mut wrapped = false;
+        if self.col + cw > self.width && !last_empty {
+            self.lines.push(String::new());
+            self.col = 0;
+            wrapped = true;
+        }
+        self.lines.last_mut().expect("non-empty").push_str(unit);
+        self.col += cw;
+        if open {
+            self.open = unit.to_string();
+            self.open_at = Some((line_count, col_before, wrapped));
         }
     }
 
@@ -865,5 +937,84 @@ mod tests {
             elide("aaaa/bbbb/cccccccc/", 14, Elide::Tail { sep: Some('/') }),
             ".../cccccccc/"
         );
+    }
+
+    /// protects: the layout budget must measure what ratatui places. A keycap
+    /// `1\u{FE0F}\u{20E3}` is one grapheme of 2 cells, but a char-wise sum
+    /// counts it 1 — rows packed to `width` then overflow the pane and the
+    /// tail is silently truncated at draw time (2026-12-08).
+    /// fails_when: display_width counts a keycap as 1 cell.
+    #[test]
+    fn keycap_cluster_counts_two_cells() {
+        assert_eq!(display_width("1\u{FE0F}\u{20E3}"), 2);
+        assert_eq!(display_width("1\u{FE0F}"), 2);
+        assert_eq!(display_width("2\u{FE0F}\u{20E3}"), 2);
+        // Orphan marks are zero cells; plain text is unchanged.
+        assert_eq!(display_width("\u{FE0F}\u{20E3}"), 0);
+        assert_eq!(display_width("竞"), 2);
+        assert_eq!(display_width("ab"), 2);
+    }
+
+    /// protects: every wrapped row fits the budget in ratatui's cell measure.
+    /// fails_when: a row's `str::width` exceeds `width` (the keycap drift).
+    #[test]
+    fn plain_wrap_rows_fit_ratatui_cells() {
+        let text = "1\u{FE0F}\u{20E3} 竞品/ —— 对标参照，不是自家产品";
+        for width in 3..48 {
+            for row in wrap(text, width) {
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(row.as_str()) <= width,
+                    "width {width} produced an over-budget row: {row:?}"
+                );
+            }
+        }
+    }
+
+    /// protects: the styled wrap (markdown rows) obeys the same budget.
+    /// fails_when: a styled row's `str::width` exceeds `width`.
+    #[test]
+    fn styled_wrap_rows_fit_ratatui_cells() {
+        let line = Line::from(vec![
+            Span::styled("1\u{FE0F}\u{20E3} ", Style::default()),
+            Span::styled("竞品/", Style::default()),
+            Span::styled(" —— 对标参照，不是自家产品", Style::default()),
+        ]);
+        for width in 3..48 {
+            for (row, _) in wrap_line_rows(line.clone(), width) {
+                let plain = row_text(&row);
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(plain.as_str()) <= width,
+                    "width {width} produced an over-budget row: {plain:?}"
+                );
+            }
+        }
+    }
+
+    /// protects: the incremental cache wraps byte-for-byte like `wrap` even
+    /// when deltas split a keycap cluster — the join can change its width
+    /// (`1` + VS16 is 2 cells, not 1), so the tail cluster is re-measured
+    /// across `extend` calls.
+    /// fails_when: a chunked extend disagrees with `wrap`, or any row exceeds
+    /// the budget in ratatui's cells.
+    #[test]
+    fn wrap_cache_matches_wrap_on_keycap_runs() {
+        let text = "a 1\u{FE0F}\u{20E3} 1\u{FE0F}\u{20E3} end";
+        for width in 3..12 {
+            let expected = wrap(text, width);
+            for row in &expected {
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(row.as_str()) <= width,
+                    "width {width} produced an over-budget row: {row:?}"
+                );
+            }
+            let mut whole = WrapCache::new(width);
+            whole.extend(text);
+            assert_eq!(whole.lines(), expected.as_slice(), "whole-extend @{width}");
+            let mut incr = WrapCache::new(width);
+            for chunk in ["a 1\u{FE0F}", "\u{20E3} 1", "\u{FE0F}\u{20E3} end"] {
+                incr.extend(chunk);
+            }
+            assert_eq!(incr.lines(), expected.as_slice(), "chunk-extend @{width}");
+        }
     }
 }

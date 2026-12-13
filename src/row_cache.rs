@@ -59,6 +59,14 @@ impl<R> RowCache<R> {
         self.entries.len()
     }
 
+    /// One line's recorded visual-row count — its rows need not be cached
+    /// (eviction keeps counts; offsets never move). The renderer uses this
+    /// to detect a re-fill that would re-slice the prefix under the visual
+    /// map (2026-12-08 selection row-shift).
+    pub fn line_row_count(&self, line: usize) -> Option<usize> {
+        self.row_counts.get(line).copied()
+    }
+
     /// Total visual rows across all lines (cached or not).
     pub fn total_rows(&self) -> usize {
         *self.prefix.last().expect("prefix is never empty")
