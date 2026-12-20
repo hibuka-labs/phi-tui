@@ -48,4 +48,5 @@ pub mod tail_panel;
 pub mod transcript;
 pub mod viewport;
 pub mod visual;
+pub mod width;
 pub mod wrap;

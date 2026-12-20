@@ -144,16 +144,15 @@ pub fn pad_cols(s: &str, cols: usize) -> String {
     }
 }
 
-/// Terminal columns used by `s`.
+/// Terminal columns used by `s` — the **budget** width.
 ///
-/// Measured like ratatui places cells: per width cluster (a visible char with
-/// the zero-width marks after it), via `str::width`. A keycap
-/// `1\u{FE0F}\u{20E3}` is 2 cells — a char-wise sum would count it 1 and rows
-/// packed to `width` overflow the pane (the tail is silently truncated at
-/// draw time).
+/// Per char via [`crate::width::char_width`]: East Asian *Ambiguous* glyphs
+/// (`—`, `…`, `━`, `⠋`, …) budget 2 because a CJK font draws them 2 and a row
+/// packed to the strict count wraps mid-run there, shifting the grid
+/// (20261210_52e9fd86). One policy everywhere: a row that fits here fits on
+/// any terminal.
 fn display_width(s: &str) -> usize {
-    use unicode_width::UnicodeWidthStr;
-    s.width()
+    crate::width::str_width(s)
 }
 
 /// Split `s` into width clusters: a visible char with the zero-width marks
