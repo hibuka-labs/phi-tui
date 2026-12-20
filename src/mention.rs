@@ -5,7 +5,7 @@
 //! absolute path, …) and/or arrowing to an entry. The chosen path is inserted
 //! as *plain text* — workspace-relative when inside the workspace, absolute
 //! otherwise — and the LLM then reads it with the existing `read_file` /
-//! `repo_map` / `list_files` / `search_content` tools. There is no content
+//! `RepoMap` / `ListFiles` / `search_content` tools. There is no content
 //! injection.
 //!
 //! All filesystem logic lives here, isolated from the ratatui state so it can
