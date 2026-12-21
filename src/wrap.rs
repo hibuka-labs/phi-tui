@@ -7,6 +7,23 @@
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
+/// Normalize line endings to `\n`.
+///
+/// `\r\n` and lone `\r` are line breaks everywhere else (macOS clipboard
+/// paragraphs — TextEdit/PDF copy hand out CR), but every row splitter here
+/// cuts on `\n` only, so an un-normalized paste lands glued into one block:
+/// the paragraphs' row structure is invisible — control chars are dropped at
+/// paint (ratatui `set_stringn`) — so the paste reads as "not rendered"
+/// (incident 20261221_4a22cd52). Call at text-intake boundaries (composer
+/// insert, user echo); [`wrap_rows`] stays generic so tool output keeps its
+/// `\r` semantics.
+pub fn normalize_newlines(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\r') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
 /// Hard-wrap text to `width` display columns: split on existing newlines, then
 /// break over-long runs at cluster boundaries. Each cluster's width is its
 /// terminal column count (ASCII = 1, wide CJK = 2, a keycap = 2, trailing

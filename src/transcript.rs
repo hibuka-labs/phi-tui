@@ -261,8 +261,14 @@ impl<S> Transcript<S> {
     /// and output buffer retain the human side of the conversation (the JSONL
     /// turn log already stores `user_input`, but the rendered transcript didn't
     /// show it). `>` on the first line, indented continuations after.
+    ///
+    /// Line endings normalize first (also for resume replay, which re-echoes
+    /// turns stored before the normalization at insert — see
+    /// [`crate::wrap::normalize_newlines`]); the normalized text is what
+    /// `original` keeps, so a width re-wrap can't re-glue the paragraphs.
     pub fn push_user(&mut self, text: &str) {
-        for (i, display) in wrapped_display_rows(text, self.wrap_width, LineKind::User)
+        let text = crate::wrap::normalize_newlines(text);
+        for (i, display) in wrapped_display_rows(&text, self.wrap_width, LineKind::User)
             .into_iter()
             .enumerate()
         {
@@ -459,6 +465,16 @@ mod tests {
         t.push_user("abcdefghijk");
         assert_eq!(texts(&t), vec!["> abcdefghij", "  k"]);
         assert_eq!(t.output[0].original.as_deref(), Some("abcdefghijk"));
+    }
+
+    #[test]
+    fn push_user_breaks_cr_paragraphs() {
+        // Incident 20261221_4a22cd52: a CR-separated paste echoed as one
+        // merged block — four paragraphs, zero row breaks ("布局不对").
+        let mut t = Transcript::new();
+        t.set_wrap_width(80);
+        t.push_user("第一段。\r第二段。\r第三段。");
+        assert_eq!(texts(&t), vec!["> 第一段。", "  第二段。", "  第三段。"]);
     }
 
     #[test]

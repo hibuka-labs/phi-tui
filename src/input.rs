@@ -70,7 +70,11 @@ impl Composer {
     }
 
     /// Insert a string (may contain newlines) at the cursor.
+    ///
+    /// Line endings normalize to `\n` first (CR/CRLF are line breaks to the
+    /// clipboard that handed them over — see [`crate::wrap::normalize_newlines`]).
     pub fn insert_str(&mut self, s: &str) {
+        let s = crate::wrap::normalize_newlines(s);
         for (i, part) in s.split('\n').enumerate() {
             if i > 0 {
                 self.split_line();
@@ -225,6 +229,24 @@ mod tests {
         let mut c = Composer::new();
         c.insert_str("line1\nline2\nline3");
         assert_eq!(c.text(), "line1\nline2\nline3");
+    }
+
+    #[test]
+    fn cr_line_endings_split_lines_like_lf() {
+        // macOS clipboard hands out CR paragraphs (TextEdit / PDF copy); a
+        // paste that keeps them glued is "not rendered" line structure.
+        let mut c = Composer::new();
+        c.insert_str("para1\rpara2");
+        assert_eq!(c.lines().len(), 2, "lone CR is a line break");
+        assert_eq!(c.text(), "para1\npara2");
+    }
+
+    #[test]
+    fn crlf_line_endings_split_once_with_no_stray_cr() {
+        let mut c = Composer::new();
+        c.insert_str("para1\r\npara2\r\npara3");
+        assert_eq!(c.lines().len(), 3, "CRLF is one break, not two");
+        assert_eq!(c.text(), "para1\npara2\npara3");
     }
 
     #[test]
