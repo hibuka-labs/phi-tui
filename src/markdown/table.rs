@@ -7,16 +7,18 @@
 //! borders into fragments. So the layout takes a width budget: columns
 //! shrink until the box fits, and the cell text wraps *inside* the cell.
 //!
-//! Measurement uses the `unicode-width` crate — the same measure the rest of
-//! the crate wraps with ([`crate::wrap`]), so the borders land where the
-//! terminal puts them. A hand-rolled "CJK is two columns" table (which
-//! ignored emoji) put every border one column off its own row.
+//! Measurement uses [`crate::width::str_width`] — the same width policy the
+//! rest of the crate wraps with ([`crate::wrap`]), so the borders land where
+//! the terminal puts them. A hand-rolled "CJK is two columns" table (which
+//! ignored emoji) put every border one column off its own row; the
+//! East-Asian-Ambiguous glyphs (`—`, `…`, curly quotes) are budgeted two
+//! columns here too, matching the CJK-font draw.
 
 use pulldown_cmark::Alignment;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
+use crate::width::str_width;
 use crate::wrap::wrap_line;
 
 /// Minimum content width of a table column.
@@ -125,9 +127,7 @@ fn shrink_to_budget(col_widths: &mut [usize], budget: usize, num_cols: usize) {
 
 /// Display width of a cell's spans.
 fn cell_width(cell: &[Span<'static>]) -> usize {
-    cell.iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum()
+    cell.iter().map(|s| str_width(s.content.as_ref())).sum()
 }
 
 /// The border line (`┌───┬───┐` / `├───┼───┤` / `└───┴───┘`).
@@ -175,7 +175,7 @@ fn build_row(
             let content_width: usize = content
                 .spans
                 .iter()
-                .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+                .map(|s| str_width(s.content.as_ref()))
                 .sum();
             let pad = width.saturating_sub(content_width);
             let alignment = alignments.get(col).copied().unwrap_or(Alignment::None);
@@ -215,12 +215,7 @@ mod tests {
     fn widths(lines: &[Line<'_>]) -> Vec<usize> {
         lines
             .iter()
-            .map(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-                    .sum()
-            })
+            .map(|l| l.spans.iter().map(|s| str_width(s.content.as_ref())).sum())
             .collect()
     }
 
@@ -251,10 +246,10 @@ mod tests {
             .filter(|l| l.starts_with('┌') || l.starts_with('├') || l.starts_with('└'))
             .collect();
         assert!(border_rows.len() == 3, "three border lines: {text:?}");
-        let first = UnicodeWidthStr::width(border_rows[0].as_str());
+        let first = str_width(border_rows[0].as_str());
         for row in &border_rows {
             assert_eq!(
-                UnicodeWidthStr::width(row.as_str()),
+                str_width(row.as_str()),
                 first,
                 "border lines differ in width: {text:?}"
             );
@@ -273,6 +268,21 @@ mod tests {
             "rows drift: {widths:?} / {:?}",
             lines.iter().map(plain).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn ambiguous_glyphs_are_budgeted_two_columns() {
+        // Regression (smoke 20261221_8b5e1855): a table row containing `—`
+        // was laid out at strict unicode-width, then the CJK-font draw added
+        // a column and pushed the right border past the terminal edge.
+        let md = "| 项 | 说明 |\n|---|---|\n| A | 连线 — “引号”… 尾巴 |\n";
+        let lines = render_markdown_with_width(md, Some(30));
+        let w = widths(&lines);
+        assert!(
+            w.iter().all(|x| *x <= 30),
+            "box overflows the policy budget: {w:?}"
+        );
+        assert!(w.iter().all(|x| *x == w[0]), "rows drift: {w:?}");
     }
 
     #[test]
