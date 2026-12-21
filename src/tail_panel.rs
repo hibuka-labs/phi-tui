@@ -39,8 +39,24 @@ pub struct TailPanel<'a> {
 impl Widget for TailPanel<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let inner_h = area.height.saturating_sub(2) as usize; // top + bottom border
+        let inner_w = area.width.saturating_sub(2) as usize; // left + right border
+        // Callers budget their tail at the outer width in some paths (the
+        // live thinking panel wraps at terminal width). Re-wrap the visible
+        // tail at the panel's inner width under the shared CJK-safe width
+        // policy, or an ambiguous glyph on the last inner cell makes the
+        // content cross the border and trips screen-watch (smoke
+        // 20261221_19136dd3: `—` in a thought row).
         let window = tail_window(self.lines, inner_h);
-        let body: Vec<Line> = window
+        let wrapped: Vec<String> = if inner_w == 0 {
+            Vec::new()
+        } else {
+            window
+                .iter()
+                .flat_map(|l| crate::wrap::wrap(l, inner_w))
+                .collect()
+        };
+        let visible = tail_window(&wrapped, inner_h);
+        let body: Vec<Line> = visible
             .iter()
             .map(|l| Line::from(Span::styled(l.as_str(), self.line_style)))
             .collect();
@@ -135,6 +151,49 @@ mod tests {
             text.contains("╰"),
             "bottom border missing (ratatui 0.30 Rounded renders ╰ corner, not └):\n{text}"
         );
+    }
+
+    #[test]
+    fn panel_rewraps_overwide_lines_at_inner_width() {
+        // Regression (smoke 20261221_19136dd3): a caller pre-wrapped at the
+        // outer width let an ambiguous glyph sit on the last inner cell and
+        // cross the right border. The panel re-wraps under the shared width
+        // policy so both rows stay inside the frame.
+        let backend = ratatui::backend::TestBackend::new(12, 4);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let lines = vec![format!("{}—", "a".repeat(9))];
+        terminal
+            .draw(|f| {
+                f.render_widget(
+                    TailPanel {
+                        title: Line::from("t"),
+                        lines: &lines,
+                        line_style: Style::default(),
+                        border_style: Style::default(),
+                    },
+                    f.area(),
+                );
+            })
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(
+            text.contains("aaaaaaaaa"),
+            "first wrapped row missing:\n{text}"
+        );
+        assert!(
+            text.contains("—"),
+            "ambiguous glyph dropped instead of wrapped:\n{text}"
+        );
+        for row in text.lines().filter(|r| !r.is_empty()) {
+            assert!(
+                row.starts_with('│') || row.starts_with('╭') || row.starts_with('╰'),
+                "row lacks left border: {row:?}"
+            );
+            assert!(
+                row.ends_with('│') || row.ends_with('╮') || row.ends_with('╯'),
+                "row lacks right border: {row:?}"
+            );
+        }
     }
 
     #[test]
