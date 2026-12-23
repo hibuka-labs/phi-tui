@@ -55,6 +55,20 @@ impl HistoryRing {
         self.pos.is_some()
     }
 
+    /// Whether a `down` from here is inert or would wrap to the oldest entry
+    /// (idle, or the draft slot) — the product layer's exit edge: chain into
+    /// whatever list lives below the composer instead of wrapping. Wrapping
+    /// itself is the caller's policy, not the ring's.
+    pub fn at_draft_edge(&self) -> bool {
+        self.pos.is_none() || self.pos == Some(self.entries.len())
+    }
+
+    /// Whether an `up` from here would wrap to the draft slot (cycling on the
+    /// oldest entry) — the product layer's stop edge.
+    pub fn at_oldest_edge(&self) -> bool {
+        self.pos == Some(0)
+    }
+
     pub fn entries(&self) -> &[String] {
         &self.entries
     }
@@ -180,6 +194,32 @@ mod tests {
         let mut r = ring();
         assert_eq!(r.down("draft"), None);
         assert!(!r.cycling());
+    }
+
+    #[test]
+    fn at_draft_edge_true_idle_and_on_the_draft_slot() {
+        let mut r = ring();
+        assert!(r.at_draft_edge(), "idle is the draft edge");
+        assert_eq!(r.up("draft").as_deref(), Some("C"));
+        assert!(!r.at_draft_edge());
+        assert_eq!(r.up("C").as_deref(), Some("B"));
+        assert_eq!(r.up("B").as_deref(), Some("A"));
+        assert!(!r.at_draft_edge());
+        assert_eq!(r.down("A").as_deref(), Some("B"));
+        assert_eq!(r.down("B").as_deref(), Some("C"));
+        assert_eq!(r.down("C").as_deref(), Some("draft"));
+        assert!(r.at_draft_edge(), "draft slot: a down here would wrap");
+    }
+
+    #[test]
+    fn at_oldest_edge_only_on_the_oldest_entry() {
+        let mut r = ring();
+        assert!(!r.at_oldest_edge());
+        assert_eq!(r.up("draft").as_deref(), Some("C"));
+        assert!(!r.at_oldest_edge());
+        assert_eq!(r.up("C").as_deref(), Some("B"));
+        assert_eq!(r.up("B").as_deref(), Some("A"));
+        assert!(r.at_oldest_edge(), "oldest: an up here would wrap");
     }
 
     #[test]
