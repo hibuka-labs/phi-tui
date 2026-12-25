@@ -15,7 +15,7 @@ mod table;
 
 use table::TableState;
 
-/// Markdown accent (inline code, links, math, headings): Claude Code's light
+/// Markdown accent (inline code, code blocks, links, math, headings): Claude Code's light
 /// periwinkle blue, pinned truecolor. ANSI BrightBlue is terminal-defined and
 /// lands anywhere from navy to neon, so the hue is ours to hold. A themed
 /// product overrides it per render via [`render_markdown_with`].
@@ -169,7 +169,7 @@ pub fn render_markdown_with_width(text: &str, max_width: Option<usize>) -> Vec<L
 /// Render markdown with a caller-chosen accent — the product's theme seam.
 ///
 /// Same contract as [`render_markdown_with_width`], but the accent role
-/// (inline code, links, math, headings) paints with `accent` instead of
+/// (inline code, code blocks, links, math, headings) paints with `accent` instead of
 /// [`ACCENT`].
 pub fn render_markdown_with(
     text: &str,
@@ -195,7 +195,7 @@ struct MarkdownWriter {
     table_state: Option<TableState>,
     /// The width a rendered table must fit in (`None` = no budget).
     table_width: Option<usize>,
-    /// The accent role (inline code, links, math, headings) — caller-chosen
+    /// The accent role (inline code, code blocks, links, math, headings) — caller-chosen
     /// so a themed product recolors without patching this renderer.
     accent: Color,
 }
@@ -306,16 +306,15 @@ impl MarkdownWriter {
                     pulldown_cmark::CodeBlockKind::Fenced(lang) => lang.to_string(),
                     _ => String::new(),
                 };
-                // Code block header
-                let header = if self.code_lang.is_empty() {
-                    "  │".to_string()
-                } else {
-                    format!("  │ [{}]", self.code_lang)
-                };
-                self.push_line(Line::from(Span::styled(
-                    header,
-                    Style::default().fg(Color::DarkGray),
-                )));
+                // Language label only when the fence names one. No gutter
+                // bar: a bar painted into the grid rides along when the user
+                // copies the block; indent + accent mark it instead.
+                if !self.code_lang.is_empty() {
+                    self.push_line(Line::from(Span::styled(
+                        format!("    [{}]", self.code_lang),
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                }
             }
             Tag::List(_) => {
                 self.flush_current_line();
@@ -482,11 +481,13 @@ impl MarkdownWriter {
 
     fn text(&mut self, text: &str) {
         if self.in_code_block {
-            // Code block content: monospace, dimmed
+            // Code block content: monospace, accent-tinted, indented. The
+            // indent marks the block — never a painted gutter, which would
+            // ride along when the user copies the block.
             for line in text.lines() {
                 self.push_line(Line::from(Span::styled(
-                    format!("  │ {line}"),
-                    Style::default().fg(Color::Gray),
+                    format!("    {line}"),
+                    Style::default().fg(self.accent),
                 )));
             }
         } else if let Some(ref mut ts) = self.table_state {
@@ -661,5 +662,71 @@ mod tests {
             .flat_map(|l| &l.spans)
             .any(|s| s.style.fg == Some(custom));
         assert!(hit, "a custom accent must paint the code span: {lines:?}");
+    }
+
+    #[test]
+    fn code_block_keeps_columns_drops_the_gutter_bar() {
+        // A bar painted into the grid rides along when the user copies the
+        // block. The block is marked by indent + accent instead.
+        let lines = render_markdown("```\nEdit write\n  -> probe\n```");
+        for line in &lines {
+            let text = line_plain_text(line);
+            assert!(!text.contains('│'), "no gutter bar on the grid: {text:?}");
+        }
+        let texts: Vec<String> = lines.iter().map(line_plain_text).collect();
+        assert!(
+            texts.iter().any(|t| t == "    Edit write"),
+            "content keeps its column behind a 4-space indent: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "      -> probe"),
+            "inner indent is preserved: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn code_block_without_a_language_has_no_header_line() {
+        // The old "  │" header line is decoration; it must be gone entirely.
+        let lines = render_markdown("```\nx\n```");
+        let nonblank: Vec<String> = lines
+            .iter()
+            .map(line_plain_text)
+            .filter(|t| !t.trim().is_empty())
+            .collect();
+        assert_eq!(nonblank, vec!["    x".to_string()]);
+    }
+
+    #[test]
+    fn code_block_content_takes_the_accent() {
+        // "code is the accent" — blocks and inline spans share one rule.
+        let custom = Color::Rgb(1, 2, 3);
+        let lines = render_markdown_with("```\nx\n```", None, custom);
+        let hit = lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .any(|s| s.style.fg == Some(custom) && s.content.contains('x'));
+        assert!(hit, "a custom accent must paint the code block: {lines:?}");
+    }
+
+    #[test]
+    fn code_block_lang_label_is_dim_and_barless() {
+        let lines = render_markdown("```rust\nx\n```");
+        let texts: Vec<String> = lines.iter().map(line_plain_text).collect();
+        assert!(
+            texts.iter().any(|t| t == "    [rust]"),
+            "fenced lang shows as a label at the content column: {texts:?}"
+        );
+        for line in &lines {
+            assert!(!line_plain_text(line).contains('│'), "no bar: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn blockquote_keeps_its_quote_bar() {
+        // Scope pin: quote bars carry quote semantics and stay this round;
+        // only code blocks lost their bar.
+        let lines = render_markdown("> quoted");
+        let text = line_plain_text(&lines[0]);
+        assert!(text.starts_with("  │ "), "the quote bar stays: {text:?}");
     }
 }
