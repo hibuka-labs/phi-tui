@@ -8,11 +8,13 @@
 //! shrink until the box fits, and the cell text wraps *inside* the cell.
 //!
 //! Measurement uses [`crate::width::str_width`] — the same width policy the
-//! rest of the crate wraps with ([`crate::wrap`]), so the borders land where
-//! the terminal puts them. A hand-rolled "CJK is two columns" table (which
-//! ignored emoji) put every border one column off its own row; the
-//! East-Asian-Ambiguous glyphs (`—`, `…`, curly quotes) are budgeted two
-//! columns here too, matching the CJK-font draw.
+//! rest of the crate wraps with ([`crate::wrap`]) and the same one
+//! [`crate::paint`] paints with, so the borders land where the layout put
+//! them. A hand-rolled "CJK is two columns" table (which ignored emoji) put
+//! every border one column off its own row; the East-Asian-Ambiguous glyphs
+//! (`—`, `…`, curly quotes) are budgeted two columns here too, matching the
+//! CJK-font draw — and carried as two columns through the paint, so strict
+//! fonts cannot slide a row's cells apart (20261225_83f75a6f).
 
 use pulldown_cmark::Alignment;
 use ratatui::style::{Color, Style};

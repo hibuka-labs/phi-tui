@@ -16,7 +16,6 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{MouseButton, MouseEventKind};
-use unicode_width::UnicodeWidthChar;
 
 use crate::visual::{Seam, VisualMap};
 
@@ -49,10 +48,12 @@ impl Selection {
     }
 }
 
-/// Display width of `text` in terminal cells (ASCII = 1, wide CJK = 2,
-/// combining marks = 0).
+/// Display width of `text` in terminal cells, the same policy the painter
+/// places glyphs with ([`crate::width::char_width`]: ASCII = 1, wide CJK and
+/// East-Asian-Ambiguous = 2, combining marks = 0). Hit-testing reads screen
+/// columns, so this must track the paint, not `unicode-width`.
 pub fn text_width(text: &str) -> usize {
-    text.chars().map(|c| c.width().unwrap_or(0)).sum()
+    text.chars().map(crate::width::char_width).sum()
 }
 
 /// Snap cell column `col` to the FIRST cell of the character it falls on,
@@ -61,7 +62,7 @@ pub fn text_width(text: &str) -> usize {
 pub fn snap_start(text: &str, col: usize) -> usize {
     let mut cell = 0usize;
     for c in text.chars() {
-        let w = c.width().unwrap_or(0);
+        let w = crate::width::char_width(c);
         if w == 0 {
             continue;
         }
@@ -78,7 +79,7 @@ pub fn snap_start(text: &str, col: usize) -> usize {
 pub fn snap_end(text: &str, col: usize) -> usize {
     let mut cell = 0usize;
     for c in text.chars() {
-        let w = c.width().unwrap_or(0);
+        let w = crate::width::char_width(c);
         if w == 0 {
             continue;
         }
@@ -101,7 +102,7 @@ pub fn slice_cells(text: &str, start: usize, end: usize) -> String {
     let mut cell = 0usize;
     let mut last_in = false;
     for c in text.chars() {
-        let w = c.width().unwrap_or(0);
+        let w = crate::width::char_width(c);
         let c_end = cell + w;
         let included = if w == 0 {
             last_in // a combining mark follows its base character
@@ -131,7 +132,7 @@ enum RunClass {
 }
 
 fn run_class(c: char, prev: RunClass) -> RunClass {
-    let w = c.width().unwrap_or(0);
+    let w = crate::width::char_width(c);
     if w == 0 {
         return prev; // a combining mark extends the run it sits in
     }
@@ -158,7 +159,7 @@ pub fn word_run(text: &str, col: usize) -> (usize, usize) {
     let mut cell = 0usize;
     let mut prev = RunClass::Word;
     for c in text.chars() {
-        let w = c.width().unwrap_or(0);
+        let w = crate::width::char_width(c);
         let class = run_class(c, prev);
         prev = class;
         chars.push((class, cell, w));

@@ -39,6 +39,7 @@ pub mod layout;
 pub mod lines;
 pub mod markdown;
 pub mod mention;
+pub mod paint;
 pub mod picker;
 pub mod popup_list;
 pub mod row_cache;

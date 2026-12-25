@@ -5,15 +5,15 @@
 //! child output) feeds it in and gets a live observation window.
 //!
 //! Contract: callers pre-wrap `lines` at (or under) the panel's inner width;
-//! wider lines are hard-clipped by `Paragraph` (no ellipsis) — never a layout
-//! break.
+//! wider lines are hard-clipped by the policy painter (no ellipsis) — never a
+//! layout break.
 
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::Style,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph, Widget},
+    widgets::{Block, BorderType, Borders, Widget},
 };
 
 /// The visible slice: the last `max` lines. No padding when the buffer is
@@ -28,7 +28,7 @@ pub fn tail_window(lines: &[String], max: usize) -> &[String] {
 pub struct TailPanel<'a> {
     pub title: Line<'a>,
     /// Pre-wrapped at (or under) the panel's inner width; wider lines are
-    /// hard-clipped by `Paragraph` without an ellipsis.
+    /// hard-clipped by the policy painter without an ellipsis.
     pub lines: &'a [String],
     /// Style for the content lines (typically dim / italic).
     pub line_style: Style,
@@ -65,7 +65,13 @@ impl Widget for TailPanel<'_> {
             .border_type(BorderType::Rounded)
             .border_style(self.border_style)
             .title(self.title);
-        Paragraph::new(body).block(block).render(area, buf);
+        let inner = block.inner(area);
+        block.render(area, buf);
+        // Policy-width paint (not `Paragraph`): the wrap above budgets in
+        // `crate::width` columns and the border must meet the content where
+        // that budget put it — strict painting slid the row after every
+        // ambiguous glyph (smoke 20261221_19136dd3: `—` crossing the border).
+        crate::paint::paint_lines(buf, inner, &body);
     }
 }
 

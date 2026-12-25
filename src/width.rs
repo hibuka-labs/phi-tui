@@ -16,6 +16,9 @@
 //! Layout budget therefore counts the disagreeing class as **2**: a row that
 //! fits under this count fits on either font. The cost is wrap points a
 //! column or two earlier on strict terminals — raggedness, never a shift.
+//! "Never a shift" is enforced, not assumed: [`crate::paint`] lands glyphs in
+//! the buffer at their budgeted width, so budget and placement cannot drift
+//! (they did before, which zigzagged table borders — 20261225_83f75a6f).
 
 use unicode_width::UnicodeWidthChar;
 
