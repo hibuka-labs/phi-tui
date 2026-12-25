@@ -15,6 +15,12 @@ mod table;
 
 use table::TableState;
 
+/// Markdown accent (inline code, links, math, headings): Claude Code's light
+/// periwinkle blue, pinned truecolor. ANSI BrightBlue is terminal-defined and
+/// lands anywhere from navy to neon, so the hue is ours to hold. A themed
+/// product overrides it per render via [`render_markdown_with`].
+pub const ACCENT: Color = Color::Rgb(0xc3, 0xc9, 0xff);
+
 /// Extract plain text from a ratatui `Line` (concatenate all span contents).
 pub fn line_plain_text(line: &Line<'_>) -> String {
     let mut s = String::new();
@@ -146,7 +152,7 @@ fn latex_to_unicode(latex: &str) -> String {
 /// this renderer produces rich output: headings are styled without markers,
 /// horizontal rules become separator lines, and inline formatting is applied.
 pub fn render_markdown(text: &str) -> Vec<Line<'static>> {
-    render_markdown_with_width(text, None)
+    render_markdown_with(text, None, ACCENT)
 }
 
 /// Render markdown, laying tables out to fit `max_width` terminal columns.
@@ -157,8 +163,21 @@ pub fn render_markdown(text: &str) -> Vec<Line<'static>> {
 /// borders. With a budget the columns shrink and the cell text wraps inside
 /// the cell, so the box stays a box. `None` keeps the natural layout.
 pub fn render_markdown_with_width(text: &str, max_width: Option<usize>) -> Vec<Line<'static>> {
+    render_markdown_with(text, max_width, ACCENT)
+}
+
+/// Render markdown with a caller-chosen accent — the product's theme seam.
+///
+/// Same contract as [`render_markdown_with_width`], but the accent role
+/// (inline code, links, math, headings) paints with `accent` instead of
+/// [`ACCENT`].
+pub fn render_markdown_with(
+    text: &str,
+    max_width: Option<usize>,
+    accent: Color,
+) -> Vec<Line<'static>> {
     let parser = Parser::new_ext(text, Options::all());
-    let mut writer = MarkdownWriter::new(max_width);
+    let mut writer = MarkdownWriter::new(max_width, accent);
     for event in parser {
         writer.process_event(event);
     }
@@ -176,10 +195,13 @@ struct MarkdownWriter {
     table_state: Option<TableState>,
     /// The width a rendered table must fit in (`None` = no budget).
     table_width: Option<usize>,
+    /// The accent role (inline code, links, math, headings) — caller-chosen
+    /// so a themed product recolors without patching this renderer.
+    accent: Color,
 }
 
 impl MarkdownWriter {
-    fn new(table_width: Option<usize>) -> Self {
+    fn new(table_width: Option<usize>, accent: Color) -> Self {
         Self {
             lines: Vec::new(),
             current_line: Line::default(),
@@ -189,6 +211,7 @@ impl MarkdownWriter {
             needs_newline: false,
             table_state: None,
             table_width,
+            accent,
         }
     }
 
@@ -219,9 +242,9 @@ impl MarkdownWriter {
             Event::End(tag) => self.end_tag(tag),
             Event::Text(text) => self.text(&text),
             Event::Code(code) => self.inline_code(&code),
-            // Math events: render LaTeX as Unicode symbols (cyan, like inline code)
+            // Math events: render LaTeX as Unicode symbols (accent, like inline code)
             Event::InlineMath(math) => {
-                let span = Span::styled(latex_to_unicode(&math), Style::default().fg(Color::Cyan));
+                let span = Span::styled(latex_to_unicode(&math), Style::default().fg(self.accent));
                 if let Some(ref mut ts) = self.table_state {
                     ts.current_cell.push(span);
                 } else {
@@ -235,7 +258,7 @@ impl MarkdownWriter {
                 for line in converted.lines() {
                     self.push_line(Line::from(Span::styled(
                         line.to_string(),
-                        Style::default().fg(Color::Cyan),
+                        Style::default().fg(self.accent),
                     )));
                 }
             }
@@ -262,7 +285,7 @@ impl MarkdownWriter {
                     self.push_blank_line();
                     self.needs_newline = false;
                 }
-                let style = heading_style(level);
+                let style = heading_style(level, self.accent);
                 self.inline_style = style;
                 // No # marker — just apply the style to content.
             }
@@ -359,10 +382,10 @@ impl MarkdownWriter {
                 self.inline_style = self.inline_style.add_modifier(Modifier::CROSSED_OUT);
             }
             Tag::Link { dest_url, .. } => {
-                // Links: cyan underline
+                // Links: accent underline
                 self.inline_style = self
                     .inline_style
-                    .fg(Color::Cyan)
+                    .fg(self.accent)
                     .add_modifier(Modifier::UNDERLINED);
                 // Store URL for potential tooltip/hover (future)
                 let _ = dest_url;
@@ -479,8 +502,8 @@ impl MarkdownWriter {
     }
 
     fn inline_code(&mut self, code: &str) {
-        // Inline code: cyan color (like Claude Code), no backticks, no background
-        let span = Span::styled(code.to_string(), Style::default().fg(Color::Cyan));
+        // Inline code: accent color (like Claude Code), no backticks, no background
+        let span = Span::styled(code.to_string(), Style::default().fg(self.accent));
         if let Some(ref mut ts) = self.table_state {
             ts.current_cell.push(span);
         } else {
@@ -489,20 +512,14 @@ impl MarkdownWriter {
     }
 }
 
-fn heading_style(level: HeadingLevel) -> Style {
+fn heading_style(level: HeadingLevel, accent: Color) -> Style {
     match level {
         HeadingLevel::H1 => Style::default()
-            .fg(Color::Cyan)
+            .fg(accent)
             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        HeadingLevel::H2 => Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-        HeadingLevel::H3 => Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-        _ => Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::ITALIC),
+        HeadingLevel::H2 => Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        HeadingLevel::H3 => Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        _ => Style::default().fg(accent).add_modifier(Modifier::ITALIC),
     }
 }
 
@@ -619,12 +636,9 @@ mod tests {
         // Should have converted forms, not raw LaTeX
         assert!(text.contains("sqrt(4)=2"), "should convert sqrt: {text}");
         assert!(text.contains("2x9=18"), "should convert times: {text}");
-        // Math spans should be cyan
-        let has_cyan = lines[0]
-            .spans
-            .iter()
-            .any(|s| s.style.fg == Some(Color::Cyan));
-        assert!(has_cyan, "math should be cyan colored");
+        // Math spans take the accent
+        let has_accent = lines[0].spans.iter().any(|s| s.style.fg == Some(ACCENT));
+        assert!(has_accent, "math should be accent colored");
 
         // Table with math cells
         let table_md = "| 步骤 | 运算 | 结果 |\n|------|------|------|\n| 1 | $\\sqrt{4}$ | $2$ |";
@@ -635,5 +649,17 @@ mod tests {
             body_text.contains("sqrt(4)"),
             "table should convert sqrt: {body_text}"
         );
+    }
+
+    #[test]
+    fn the_accent_is_the_callers() {
+        // The theme seam: a product that recolors must reach code spans.
+        let custom = Color::Rgb(1, 2, 3);
+        let lines = render_markdown_with("`code`", None, custom);
+        let hit = lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .any(|s| s.style.fg == Some(custom));
+        assert!(hit, "a custom accent must paint the code span: {lines:?}");
     }
 }
