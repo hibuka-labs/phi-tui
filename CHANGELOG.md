@@ -4,6 +4,22 @@ All notable changes to phi-tui.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
+### Added
+- `render_markdown_with` takes the accent color so a product's theme recolors
+  the markdown accent; the older entry points keep the default accent.
+
+### Changed
+- **The markdown accent is a theme slot, not ANSI Cyan.** Inline code, links,
+  math and headings default to the periwinkle accent (`#C3C9FF`).
+
+- **Code blocks drop the gutter bar for an indent + accent.** A bar painted
+  into the grid rides along when the user copies the block, so the code block
+  loses its `  │` gutter and its header line. A 4-space indent (columns stay
+  put) and the accent color mark the block; a fenced language label stays,
+  dim and barless. Quote bars are unchanged.
+
 ## [0.7.0] - 2026-12-13
 
 ### Added
