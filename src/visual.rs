@@ -90,6 +90,10 @@ pub struct VisualMap {
     to_output: Vec<usize>,
     texts: Vec<String>,
     seams: Vec<Seam>,
+    /// Display-chrome cells at each row's head (marker/indent columns the row
+    /// wears so its text mirrors the display cell-for-cell). Copy drops the
+    /// lead — the screen keeps the layout, the clipboard keeps prose.
+    leads: Vec<usize>,
 }
 
 impl VisualMap {
@@ -102,22 +106,25 @@ impl VisualMap {
             to_output: Vec::with_capacity(n),
             texts: Vec::with_capacity(n),
             seams: Vec::with_capacity(n),
+            leads: Vec::with_capacity(n),
         }
     }
 
     /// Append one visual row belonging to committed output line `output_idx`,
     /// starting a fresh row (hard break or structural boundary).
     pub fn push_mapped(&mut self, output_idx: usize, text: String) {
-        self.push_seamed(output_idx, text, Seam::Break);
+        self.push_seamed(output_idx, text, Seam::Break, 0);
     }
 
     /// Append one visual row carrying its copy seam (how it joins to the
     /// previous row): [`Seam::Space`] / [`Seam::Glue`] rows are soft-wrap
-    /// continuations of the same logical line.
-    pub fn push_seamed(&mut self, output_idx: usize, text: String, seam: Seam) {
+    /// continuations of the same logical line. `lead` is the row-head display
+    /// chrome's cell width (0 for plain rows) — see [`Self::lead_at`].
+    pub fn push_seamed(&mut self, output_idx: usize, text: String, seam: Seam, lead: usize) {
         self.to_output.push(output_idx);
         self.texts.push(text);
         self.seams.push(seam);
+        self.leads.push(lead);
     }
 
     /// Append one visual row that belongs to no output line (streaming tail,
@@ -126,14 +133,14 @@ impl VisualMap {
     /// [`Self::push_unselectable_seamed`] for soft-wrapped rows so copy
     /// rejoins what the wrap split.
     pub fn push_unselectable(&mut self, text: String) {
-        self.push_unselectable_seamed(text, Seam::Break);
+        self.push_unselectable_seamed(text, Seam::Break, 0);
     }
 
     /// [`Self::push_unselectable`] with the row's copy seam (how it joins the
     /// previous row): [`Seam::Space`] / [`Seam::Glue`] rows are soft-wrap
     /// continuations and copy re-joins them without a fabricated break.
-    pub fn push_unselectable_seamed(&mut self, text: String, seam: Seam) {
-        self.push_seamed(UNSELECTABLE, text, seam);
+    pub fn push_unselectable_seamed(&mut self, text: String, seam: Seam, lead: usize) {
+        self.push_seamed(UNSELECTABLE, text, seam, lead);
     }
 
     pub fn len(&self) -> usize {
@@ -147,6 +154,13 @@ impl VisualMap {
         self.to_output.truncate(len);
         self.texts.truncate(len);
         self.seams.truncate(len);
+        self.leads.truncate(len);
+    }
+
+    /// The row-head display chrome's cell width (0 for plain rows). Copy
+    /// starts at the lead so markers/indent never reach the clipboard.
+    pub fn lead_at(&self, visual_idx: usize) -> usize {
+        self.leads.get(visual_idx).copied().unwrap_or(0)
     }
 
     pub fn is_empty(&self) -> bool {

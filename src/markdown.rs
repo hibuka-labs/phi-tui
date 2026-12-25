@@ -176,12 +176,68 @@ pub fn render_markdown_with(
     max_width: Option<usize>,
     accent: Color,
 ) -> Vec<Line<'static>> {
-    let parser = Parser::new_ext(text, Options::all());
+    let repaired = repair_glued_table_header(text);
+    let parser = Parser::new_ext(&repaired, Options::all());
     let mut writer = MarkdownWriter::new(max_width, accent);
     for event in parser {
         writer.process_event(event);
     }
     writer.finish()
+}
+
+/// The delimiter row is the strongest table signal in the grammar: the header
+/// row must sit on its own line right above it. Models sometimes glue the
+/// header onto the previous line (`## 一、UI 三层分工| 层 | 位置 |…`, session
+/// 20261225_a57f7c3b) and the whole table then runs on as literal pipes. The
+/// seam repair splits the header back off at the one `|` whose suffix is a
+/// full header row (same pipe count as the delimiter, both outer pipes
+/// present) — prose that merely mentions a pipe stays whole.
+fn repair_glued_table_header(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in lines.iter().enumerate() {
+        let next = lines.get(i + 1).copied().unwrap_or("");
+        let cut = if !line.trim_start().starts_with('|') && is_delimiter_row(next) {
+            glued_header_cut(line, next)
+        } else {
+            None
+        };
+        match cut {
+            Some(idx) => {
+                out.push_str(&line[..idx]);
+                out.push('\n');
+                out.push_str(&line[idx..]);
+            }
+            None => out.push_str(line),
+        }
+        if i + 1 < lines.len() {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// A GFM table delimiter row: pipes, dashes and colons only, with at least
+/// one dash run — `|---|---|`. Whitespace around is tolerated.
+fn is_delimiter_row(s: &str) -> bool {
+    let t = s.trim();
+    t.matches('|').count() >= 2
+        && t.contains('-')
+        && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+}
+
+/// The cut point of a glued header row: the leftmost `|` whose suffix is a
+/// complete header row for this delimiter (starts and ends with `|`, same
+/// pipe count).
+fn glued_header_cut(line: &str, delimiter: &str) -> Option<usize> {
+    let want = delimiter.trim().matches('|').count();
+    for (idx, _) in line.match_indices('|') {
+        let suffix = &line[idx..];
+        if suffix.ends_with('|') && suffix.matches('|').count() == want {
+            return Some(idx);
+        }
+    }
+    None
 }
 
 /// State machine for rendering pulldown-cmark events into ratatui Lines.
@@ -535,6 +591,62 @@ fn make_horizontal_rule() -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// protects: a table the model glued to the line above still renders as a
+    /// table — the delimiter row anchors the seam and the header row splits
+    /// off the line it was pasted onto (session 20261225_a57f7c3b:
+    /// `## 一、UI 三层分工| 层 | 位置 |…` ran on as literal pipes).
+    /// fails_when: the glued block renders as raw pipe text again.
+    #[test]
+    fn glued_table_header_splits_off_the_previous_line() {
+        let input = "## 一、UI 三层分工| 层 | 位置 |\n|---|---|\n| 组件层 | ../phi-tui |";
+        let lines = render_markdown(input);
+        let rows: Vec<String> = lines.iter().map(line_plain_text).collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("| 层 |"),
+            "table rendered as raw pipes:\n{joined}"
+        );
+        assert!(
+            joined.contains("一、UI 三层分工") && !joined.contains("分工|"),
+            "heading must keep its own text:\n{joined}"
+        );
+        assert!(
+            rows.iter().any(|l| l.contains('│') && l.contains("组件层")),
+            "table body must render as a grid:\n{joined}"
+        );
+    }
+
+    /// protects: a table may start right after a paragraph line (models skip
+    /// the blank line) and still render as a table. fails_when: the rows run
+    /// on as literal pipe text.
+    #[test]
+    fn table_starting_after_a_paragraph_still_renders() {
+        let input = "正文。\n| a | b |\n|---|---|\n| 1 | 2 |";
+        let lines = render_markdown(input);
+        let rows: Vec<String> = lines.iter().map(line_plain_text).collect();
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains("| a |"),
+            "table rendered as raw pipes:\n{joined}"
+        );
+        assert!(
+            rows.iter().any(|l| l.contains('│') && l.contains("1")),
+            "table body must render as a grid:\n{joined}"
+        );
+    }
+
+    /// protects: ordinary pipes in prose (a heading that mentions `a | b`, a
+    /// line of dashes) never grow a table. fails_when: the seam repair
+    /// fabricates tables out of literal text.
+    #[test]
+    fn literal_pipes_without_a_delimiter_row_stay_text() {
+        let input = "## a | b\n| 真的只是文本 |\n\nno table here | at all";
+        let lines = render_markdown(input);
+        let rows: Vec<String> = lines.iter().map(line_plain_text).collect();
+        let joined = rows.join("\n");
+        assert!(!joined.contains('│'), "no grid may appear:\n{joined}");
+    }
 
     #[test]
     fn custom_markdown_heading_and_hr() {

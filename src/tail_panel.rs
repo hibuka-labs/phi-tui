@@ -40,19 +40,24 @@ impl Widget for TailPanel<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         let inner_h = area.height.saturating_sub(2) as usize; // top + bottom border
         let inner_w = area.width.saturating_sub(2) as usize; // left + right border
+        // One inner pad column on each side: the border owns col 0 and the
+        // body starts at col 2 — the transcript's text column when the panel
+        // sits on the marker column. The wrap budget shrinks by both pads, so
+        // a full-width line still stops short of the right border.
+        let body_w = inner_w.saturating_sub(2);
         // Callers budget their tail at the outer width in some paths (the
         // live thinking panel wraps at terminal width). Re-wrap the visible
-        // tail at the panel's inner width under the shared CJK-safe width
+        // tail at the panel's body width under the shared CJK-safe width
         // policy, or an ambiguous glyph on the last inner cell makes the
         // content cross the border and trips screen-watch (smoke
         // 20261221_19136dd3: `—` in a thought row).
         let window = tail_window(self.lines, inner_h);
-        let wrapped: Vec<String> = if inner_w == 0 {
+        let wrapped: Vec<String> = if body_w == 0 {
             Vec::new()
         } else {
             window
                 .iter()
-                .flat_map(|l| crate::wrap::wrap(l, inner_w))
+                .flat_map(|l| crate::wrap::wrap(l, body_w))
                 .collect()
         };
         let visible = tail_window(&wrapped, inner_h);
@@ -60,18 +65,27 @@ impl Widget for TailPanel<'_> {
             .iter()
             .map(|l| Line::from(Span::styled(l.as_str(), self.line_style)))
             .collect();
+        // The title pads one space so it starts on the body's column (the
+        // ratatui block puts titles at inner.x, the body sits one in).
+        let mut title = self.title;
+        title.spans.insert(0, Span::raw(" "));
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(self.border_style)
-            .title(self.title);
+            .title(title);
         let inner = block.inner(area);
         block.render(area, buf);
         // Policy-width paint (not `Paragraph`): the wrap above budgets in
         // `crate::width` columns and the border must meet the content where
         // that budget put it — strict painting slid the row after every
         // ambiguous glyph (smoke 20261221_19136dd3: `—` crossing the border).
-        crate::paint::paint_lines(buf, inner, &body);
+        let body_area = Rect {
+            x: inner.x + 1,
+            width: inner.width.saturating_sub(2),
+            ..inner
+        };
+        crate::paint::paint_lines(buf, body_area, &body);
     }
 }
 
@@ -134,6 +148,35 @@ mod tests {
     }
 
     #[test]
+    fn body_lands_one_column_past_the_border() {
+        // Inner pad: the border owns col 0, the pad col 1, the text starts at
+        // col 2 — the transcript's text column when the border sits on the
+        // marker column. fails_when: content hugs the border (`│l9`) or
+        // drifts deeper than one pad column.
+        let backend = ratatui::backend::TestBackend::new(30, 6);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let lines: Vec<String> = (0..10).map(|i| format!("l{i}")).collect();
+        terminal
+            .draw(|f| {
+                f.render_widget(
+                    TailPanel {
+                        title: Line::from("t"),
+                        lines: &lines,
+                        line_style: Style::default(),
+                        border_style: Style::default(),
+                    },
+                    f.area(),
+                );
+            })
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(
+            text.contains("│ l9"),
+            "body must sit one pad column past the border:\n{text}"
+        );
+    }
+
+    #[test]
     fn panel_empty_buffer_renders_border_only() {
         let backend = ratatui::backend::TestBackend::new(20, 4);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -183,7 +226,8 @@ mod tests {
             .unwrap();
         let text = buffer_text(&terminal);
         assert!(
-            text.contains("aaaaaaaaa"),
+            // Body width = inner minus both pad columns (width 12 → 8).
+            text.contains("aaaaaaaa"),
             "first wrapped row missing:\n{text}"
         );
         assert!(

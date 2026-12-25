@@ -469,10 +469,14 @@ impl SelectionState {
         let mut out = String::new();
         for i in lo.row..=hi.row {
             let row = row_text(i);
+            // The row-head display chrome (marker/indent columns) mirrors the
+            // display but never reaches the clipboard: copy starts at the
+            // lead, so what pastes is prose (2026-12-25 column model).
+            let lead = if use_visual { visual.lead_at(i) } else { 0 };
             let start = if i == lo.row {
-                snap_start(row, lo.col)
+                snap_start(row, lo.col).max(lead)
             } else {
-                0
+                lead
             };
             let end = if i == hi.row {
                 snap_end(row, hi.col)
@@ -587,10 +591,10 @@ mod tests {
         // after "hello" ate a breaking space (join with " "), the wrap inside
         // "worldwide" ate nothing (join with ""); "hard" is a second logical
         // line — a hard break.
-        m.push_seamed(0, "hello".to_string(), Seam::Break);
-        m.push_seamed(0, "world".to_string(), Seam::Space);
-        m.push_seamed(0, "wide".to_string(), Seam::Glue);
-        m.push_seamed(1, "hard".to_string(), Seam::Break);
+        m.push_seamed(0, "hello".to_string(), Seam::Break, 0);
+        m.push_seamed(0, "world".to_string(), Seam::Space, 0);
+        m.push_seamed(0, "wide".to_string(), Seam::Glue, 0);
+        m.push_seamed(1, "hard".to_string(), Seam::Break, 0);
         s.anchor(Some(pt(0, 0)));
         s.extend(Some(pt(3, 4)));
         assert_eq!(s.text(&Vec::<String>::new(), &m), "hello worldwide\nhard");
@@ -604,8 +608,8 @@ mod tests {
     fn seam_never_leaks_across_output_lines() {
         let mut s = SelectionState::new();
         let mut m = VisualMap::new();
-        m.push_seamed(0, "one".to_string(), Seam::Break);
-        m.push_seamed(1, "two".to_string(), Seam::Glue); // same-line rule fails
+        m.push_seamed(0, "one".to_string(), Seam::Break, 0);
+        m.push_seamed(1, "two".to_string(), Seam::Glue, 0); // same-line rule fails
         s.anchor(Some(pt(0, 0)));
         s.extend(Some(pt(1, 2)));
         assert_eq!(s.text(&Vec::<String>::new(), &m), "one\ntwo");
