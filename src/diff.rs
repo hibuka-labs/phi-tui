@@ -37,6 +37,7 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
                 text: old_lines[i - 1].to_string(),
                 old_line: Some(i as u32),
                 new_line: Some(j as u32),
+                tokens: Vec::new(),
             });
             i -= 1;
             j -= 1;
@@ -46,6 +47,7 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
                 text: new_lines[j - 1].to_string(),
                 old_line: None,
                 new_line: Some(j as u32),
+                tokens: Vec::new(),
             });
             j -= 1;
         } else {
@@ -54,6 +56,7 @@ pub fn diff_lines(old: &str, new: &str) -> Vec<DiffLine> {
                 text: old_lines[i - 1].to_string(),
                 old_line: Some(i as u32),
                 new_line: None,
+                tokens: Vec::new(),
             });
             i -= 1;
         }

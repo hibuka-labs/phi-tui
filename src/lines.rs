@@ -139,6 +139,33 @@ pub struct DiffLine {
     pub old_line: Option<u32>,
     /// Line number in the new file (1-based). `None` for Del lines.
     pub new_line: Option<u32>,
+    /// Syntax-token runs into `text` (byte ranges). Empty = plain text: the
+    /// row takes the diff style alone. The taxonomy is mechanism; mapping it
+    /// to colors is the product's (theme) job.
+    pub tokens: Vec<(std::ops::Range<usize>, TokenKind)>,
+}
+
+/// The syntax-token taxonomy a diff row may carry. Mirrors the highlight
+/// vocabulary (comment / string / number / constant / storage+keyword /
+/// function / type / operator / variable / property / attribute / punctuation)
+/// so a producer's spans map 1:1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    Comment,
+    String,
+    Number,
+    Constant,
+    /// Declaration keywords (`let`/`fn`/`const` …).
+    Storage,
+    /// Control-flow and modifier keywords (`match`/`mut` …).
+    Keyword,
+    Function,
+    Type,
+    Operator,
+    Variable,
+    Property,
+    Attribute,
+    Punct,
 }
 
 /// Whether a diff line is an addition, deletion, or unchanged context.
