@@ -4,6 +4,42 @@ All notable changes to phi-tui.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+### Added
+
+- **Diff lines carry syntax-token runs.** `DiffLine` holds in-line byte
+  spans under a `TokenKind` taxonomy; an empty vec means plain text. The
+  taxonomy is mechanism — mapping kinds to colors stays with the product
+  theme.
+
+- **The copy starts past the row's head chrome.** VisualMap rows record
+  their head-chrome width (`lead_at`) and the copy starts past it: the row
+  text keeps mirroring the display cell-for-cell, while markers and indents
+  never reach the clipboard.
+
+### Fixed
+
+- **Budget-width painting keeps table columns on their grid.** The layout
+  budget counts an East-Asian-Ambiguous glyph as two cells while ratatui
+  paints by strict unicode-width (one), so every ambiguous glyph slid the
+  rest of its row a column left of the padding math — markdown table
+  borders zigzagged row to row. `paint_lines` now lands glyphs at their
+  budgeted width (an ambiguous glyph reserves two cells and owns the second
+  with a trailing space), `ForcedWidth` pins the reservation at the area
+  edge and wherever the two width tables disagree, selection hit-testing
+  reads the same metric, and the tail panel paints through the same path.
+
+- **The composer budgets ambiguous glyphs like the wrap does** — a
+  visual-height budget that disagreed with the wrap mis-sized the composer.
+
+- **The tail panel pads one column inside each border**, so the body lands
+  on the transcript's text column and the title pads to match.
+
+- **The markdown renderer splits a glued table header back off** at the
+  delimiter row's pipe count (a header the model glued onto the previous
+  line used to render as literal pipes).
+
 ## [0.8.0] - 2026-12-25
 
 ### Added
