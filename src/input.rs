@@ -5,7 +5,7 @@
 //! being split into one turn per line). Enter sends the whole buffer, Shift+Enter
 //! inserts a newline, and pasted text with embedded newlines lands in one buffer.
 
-use unicode_width::UnicodeWidthStr;
+use crate::width::str_width;
 
 /// A multi-line text buffer with a cursor.
 ///
@@ -40,6 +40,11 @@ impl Composer {
     /// Each logical line is prefixed with `"> "` (first) or `"  "` (continuation),
     /// consuming 2 columns, so the effective content width is `inner_width - 2`.
     /// A logical line that overflows this width wraps into multiple visual rows.
+    ///
+    /// Widths are budgeted ([`crate::width::str_width`]): an ambiguous glyph
+    /// (a curly quote, an em dash) counts 2 here just like the wrap and the
+    /// caret — one policy everywhere, or the band's height disagrees with the
+    /// rows the composer actually lays out.
     pub fn visual_height(&self, inner_width: u16) -> usize {
         let content_w = inner_width.saturating_sub(2) as usize;
         if content_w == 0 {
@@ -48,7 +53,7 @@ impl Composer {
         self.lines
             .iter()
             .map(|line| {
-                let w = UnicodeWidthStr::width(line.as_str());
+                let w = str_width(line.as_str());
                 w.div_ceil(content_w).max(1)
             })
             .sum()
@@ -322,5 +327,27 @@ mod tests {
         c.insert_str("abc\ndef");
         c.clear();
         assert!(c.is_empty());
+    }
+
+    /// protects: the composer band's height must agree with the rows the wrap
+    /// lays out — both count an ambiguous glyph (curly quote) as 2 columns.
+    /// fails_when: `visual_height` measures with strict `unicode-width` (the
+    /// quote counts 1) while `wrap` budgets 2: a quote-heavy line then claims
+    /// fewer rows than it wraps into and the last row is clipped
+    /// (issue #8, the `""`-drift family — session 20261225_543f01b8).
+    #[test]
+    fn visual_height_budgets_ambiguous_glyphs_like_the_wrap() {
+        // Six curly quotes = 12 budgeted columns; at content width 10
+        // (inner_width 12) they wrap into 2 rows, not the 1 a strict count
+        // (6 columns) would claim.
+        let mut c = Composer::new();
+        c.insert_str("““““““");
+        assert_eq!(c.visual_height(12), 2);
+
+        // Mixed content: strict and budgeted agree only when no ambiguous
+        // glyph is present, so the CJK baseline must stay unchanged.
+        let mut cjk = Composer::new();
+        cjk.insert_str("中文四个字");
+        assert_eq!(cjk.visual_height(12), 1);
     }
 }
