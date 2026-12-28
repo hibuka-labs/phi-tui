@@ -4,9 +4,11 @@
 //! reusable: any product holding a wrapped tail (LLM thinking, log tail,
 //! child output) feeds it in and gets a live observation window.
 //!
-//! Contract: callers pre-wrap `lines` at (or under) the panel's inner width;
-//! wider lines are hard-clipped by the policy painter (no ellipsis) — never a
-//! layout break.
+//! Contract: `lines` are LOGICAL lines — hard breaks only (newlines, record
+//! boundaries), never width-wrap seams. The panel wraps them at its own body
+//! width. A caller that pre-wraps at some other width is in breach: the
+//! re-wrap below keeps each input line's seam, so the remnant of a wider
+//! pre-wrap lands alone on its row and reads as broken words (2026-12-28).
 
 use ratatui::{
     buffer::Buffer,
@@ -27,8 +29,8 @@ pub fn tail_window(lines: &[String], max: usize) -> &[String] {
 /// Stateless: construct per frame and `f.render_widget(panel, area)`.
 pub struct TailPanel<'a> {
     pub title: Line<'a>,
-    /// Pre-wrapped at (or under) the panel's inner width; wider lines are
-    /// hard-clipped by the policy painter without an ellipsis.
+    /// Logical lines (hard breaks only); the panel wraps them at its body
+    /// width. See the module contract — width-pre-wrapped input is a breach.
     pub lines: &'a [String],
     /// Style for the content lines (typically dim / italic).
     pub line_style: Style,
@@ -45,12 +47,11 @@ impl Widget for TailPanel<'_> {
         // sits on the marker column. The wrap budget shrinks by both pads, so
         // a full-width line still stops short of the right border.
         let body_w = inner_w.saturating_sub(2);
-        // Callers budget their tail at the outer width in some paths (the
-        // live thinking panel wraps at terminal width). Re-wrap the visible
-        // tail at the panel's body width under the shared CJK-safe width
-        // policy, or an ambiguous glyph on the last inner cell makes the
-        // content cross the border and trips screen-watch (smoke
-        // 20261221_19136dd3: `—` in a thought row).
+        // Wrap the visible tail at the panel's body width under the shared
+        // CJK-safe width policy — the body budget is the panel's own, so a
+        // row can never cross the border (smoke 20261221_19136dd3: `—` in a
+        // thought row). Input lines are logical (module contract), so each
+        // wraps into a clean run of full rows.
         let window = tail_window(self.lines, inner_h);
         let wrapped: Vec<String> = if body_w == 0 {
             Vec::new()
