@@ -139,6 +139,24 @@ impl<R> RowCache<R> {
         self.cached_rows = 0;
     }
 
+    /// Keep lines `[0..n)`, dropping any beyond — a transcript shrink at the
+    /// tail leaves stale lines whose counts would inflate `total_rows` and
+    /// desync the visual map (2026-12-26 map/cache drift: `rebuild_head` filled
+    /// `0..transcript.len()` but never dropped the tail). The kept prefix is
+    /// untouched, so warm rows survive; `prefix` and `cached_rows` follow.
+    pub fn truncate(&mut self, n: usize) {
+        if n >= self.entries.len() {
+            return;
+        }
+        for rows in self.entries[n..].iter().flatten() {
+            self.cached_rows -= rows.len();
+        }
+        self.entries.truncate(n);
+        self.row_counts.truncate(n);
+        self.touched.truncate(n);
+        self.prefix.truncate(n + 1);
+    }
+
     /// The line's cached rows, if present. Does NOT touch the LRU clock —
     /// only `touch` does, so a look-see cannot pin a line in the cache.
     pub fn rows_at(&self, line: usize) -> Option<&[R]> {
@@ -360,6 +378,32 @@ mod tests {
         c.evict_to_budget(2..5);
         assert!(c.rows_at(2).is_some() && c.rows_at(3).is_some() && c.rows_at(4).is_some());
         assert!(c.rows_at(0).is_none() && c.rows_at(5).is_none());
+    }
+
+    #[test]
+    fn truncate_drops_stale_tail_lines_on_a_shrink() {
+        let mut c: RowCache<&'static str> = RowCache::new();
+        c.push_line(vec!["a0", "a1"]); // line 0: 2 rows
+        c.push_line(vec!["b0"]); // line 1: 1 row
+        c.push_line(vec!["c0", "c1"]); // line 2: 2 rows (stale after a shrink)
+        assert_eq!(c.line_count(), 3);
+        assert_eq!(c.total_rows(), 5);
+        // The transcript shrank to 2 lines; the tail (line 2) is stale and its
+        // count must stop inflating total_rows.
+        c.truncate(2);
+        assert_eq!(c.line_count(), 2, "stale tail dropped");
+        assert_eq!(c.total_rows(), 3, "line 2's rows no longer counted");
+        assert_eq!(c.rows_at(2), None, "the dropped line is gone");
+        assert_eq!(c.rows_at(0), Some(&["a0", "a1"][..]), "warm prefix kept");
+    }
+
+    #[test]
+    fn truncate_beyond_len_is_a_no_op() {
+        let mut c: RowCache<&'static str> = RowCache::new();
+        c.push_line(vec!["a0"]);
+        c.truncate(5);
+        assert_eq!(c.line_count(), 1);
+        assert_eq!(c.total_rows(), 1);
     }
 }
 
