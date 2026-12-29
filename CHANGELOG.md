@@ -4,6 +4,19 @@ All notable changes to phi-tui.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-29
+
+### Fixed
+
+- **Wide markdown table columns fold together instead of one grinding to
+  three columns.** When one column was much wider than the rest, the shrink
+  handed it the whole excess at once and bottomed it out at `MIN_COL_WIDTH`
+  (one character per line) while its neighbours kept their natural width —
+  a three-column table rendered its prose column three characters wide at
+  any pane narrower than ~190 columns (session 20261229_5a939fdd). The
+  columns are now capped at a common level (water-filling), so the fold is
+  shared and the box still fills the budget.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added

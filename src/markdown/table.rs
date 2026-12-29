@@ -92,10 +92,14 @@ fn natural_widths(ts: &TableState, num_cols: usize) -> Vec<usize> {
 
 /// Shrink the columns until the whole box fits `budget`.
 ///
-/// The widest column gives up the space first (a long prose cell is the one
-/// worth folding; a short label column is not). When even the minimum
-/// layout is too wide, every column drops to the minimum and the pane
-/// clips the rest — a table that cannot fit is still a table.
+/// The wide columns fold together: every column is capped at a common level,
+/// so a prose column shares the squeeze with the next widest one instead of
+/// absorbing the whole excess alone. Draining only the single widest column
+/// ground it to [`MIN_COL_WIDTH`] while its neighbours kept their width
+/// (20261229_5a939fdd: a three-column table at <190 cols rendered the third
+/// column one character per line while the first kept 71 columns). When even
+/// the minimum layout is too wide, every column drops to the minimum and the
+/// pane clips the rest — a table that cannot fit is still a table.
 fn shrink_to_budget(col_widths: &mut [usize], budget: usize, num_cols: usize) {
     // The box costs three columns of chrome per column (a border and two
     // padding spaces) plus one closing border.
@@ -106,24 +110,40 @@ fn shrink_to_budget(col_widths: &mut [usize], budget: usize, num_cols: usize) {
         }
         return;
     }
-    loop {
-        let sum: usize = col_widths.iter().sum();
-        if sum <= avail {
-            return;
+    if col_widths.iter().sum::<usize>() <= avail {
+        return;
+    }
+    // The largest cap whose capped sum fits the budget (water-filling).
+    let max_w = col_widths.iter().copied().max().unwrap_or(MIN_COL_WIDTH);
+    let (mut lo, mut hi) = (MIN_COL_WIDTH, max_w);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let total: usize = col_widths.iter().map(|&w| w.min(mid)).sum();
+        if total <= avail {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
-        let excess = sum - avail;
-        let Some(idx) = col_widths
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| **w > MIN_COL_WIDTH)
-            .max_by_key(|(_, w)| **w)
-            .map(|(i, _)| i)
-        else {
-            return;
-        };
-        let room = col_widths[idx] - MIN_COL_WIDTH;
-        let take = excess.min(room);
-        col_widths[idx] -= take;
+    }
+    let cap = lo;
+    let clipped: Vec<usize> = col_widths
+        .iter()
+        .enumerate()
+        .filter(|&(_, &w)| w > cap)
+        .map(|(i, _)| i)
+        .collect();
+    for w in col_widths.iter_mut() {
+        *w = (*w).min(cap);
+    }
+    // The cap can leave up to one column per clipped column unused; hand
+    // each clipped column one column back so the box still fills the budget.
+    let mut slack = avail - col_widths.iter().sum::<usize>();
+    for &i in &clipped {
+        if slack == 0 {
+            break;
+        }
+        col_widths[i] += 1;
+        slack -= 1;
     }
 }
 
@@ -293,5 +313,43 @@ mod tests {
         let lines = render_markdown_with_width(md, None);
         assert!(widths(&lines).iter().all(|w| *w == widths(&lines)[0]));
         assert!(widths(&lines)[0] > 30, "natural layout is not squeezed");
+    }
+
+    #[test]
+    fn a_much_wider_last_column_folds_with_its_neighbours_instead_of_grinding_to_min() {
+        // Regression (session 20261229_5a939fdd): natural widths ~[24, 36, 200]
+        // at budget 80. Draining only the widest column left it at
+        // MIN_COL_WIDTH (one character per line) while columns one and two
+        // kept 24 and 36.
+        let long = "长".repeat(200);
+        let md = format!(
+            "| 模块 | 职责 | 关键点 |\n|---|---|---|\n| {} | {} | {} |\n",
+            "a".repeat(24),
+            "b".repeat(36),
+            long
+        );
+        let lines = render_markdown_with_width(&md, Some(80));
+        let text: Vec<String> = lines.iter().map(plain).collect();
+        let top = &text[0];
+        let cols: Vec<usize> = top
+            .trim_matches(|c| c == '┌' || c == '┐')
+            .split('┬')
+            .map(|seg| str_width(seg) - 2)
+            .collect();
+        assert_eq!(cols.len(), 3);
+        assert_eq!(cols.iter().sum::<usize>(), 80 - 3 * 3 - 1);
+        assert!(
+            cols.iter().all(|w| *w >= 20),
+            "a wide column was ground down: {cols:?}"
+        );
+        assert!(
+            cols.iter().max().unwrap() - cols.iter().min().unwrap() <= 1,
+            "the fold is not shared fairly: {cols:?}"
+        );
+        // Every visual row still fits the budget and carries both borders.
+        assert!(widths(&lines).iter().all(|w| *w <= 80));
+        for row in text.iter().filter(|l| l.starts_with('│')) {
+            assert!(row.ends_with('│'), "row lost its right border: {row:?}");
+        }
     }
 }
