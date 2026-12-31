@@ -65,6 +65,18 @@ impl<S> StreamState<S> {
         out
     }
 
+    /// Replace the pending text wholesale (the stream carried content the
+    /// consumer scrubbed before commit — e.g. leaked tool-call markup). The
+    /// pending thought is untouched.
+    pub fn replace_pending_text(&mut self, text: &str) {
+        self.pending_text.clear();
+        self.pending_text.push_str(text);
+        self.tail_wrap.reset();
+        if !text.is_empty() {
+            self.tail_wrap.extend(text);
+        }
+    }
+
     /// Accumulate a reasoning delta (flushed into a Thought block on switch).
     pub fn push_thought(&mut self, text: &str, agent: Option<&str>) -> Vec<OutputLine<S>> {
         let mut out = Vec::new();
@@ -401,5 +413,15 @@ mod tests {
         let flushed = st.flush();
         assert_eq!(flushed.len(), 1, "boundary: 3 lines = folded");
         assert!(matches!(flushed[0].detail, Some(LineDetail::Folded { .. })));
+    }
+
+    #[test]
+    fn replace_pending_text_rewrites_before_commit() {
+        let mut st: StreamState<()> = StreamState::new(40);
+        st.push_text("good prose", None);
+        st.replace_pending_text("cleaned");
+        let lines = st.flush();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "cleaned");
     }
 }

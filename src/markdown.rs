@@ -177,7 +177,15 @@ pub fn render_markdown_with(
     accent: Color,
 ) -> Vec<Line<'static>> {
     let repaired = repair_glued_table_header(text);
-    let parser = Parser::new_ext(&repaired, Options::all());
+    // Full grammar except smart punctuation. This renderer feeds a coding
+    // terminal: typographic quotes/dashes rewrite copied commands
+    // (`--flags` came out as `–flags`) — session 20261230_083d7cee — so that
+    // one stays off. Math stays ON but the math handlers below fall back to
+    // literal source for non-LaTeX content (a bare dollar pair in prose is
+    // usually a shell variable, not math).
+    let mut options = Options::all();
+    options.remove(Options::ENABLE_SMART_PUNCTUATION);
+    let parser = Parser::new_ext(&repaired, options);
     let mut writer = MarkdownWriter::new(max_width, accent);
     for event in parser {
         writer.process_event(event);
@@ -298,9 +306,18 @@ impl MarkdownWriter {
             Event::End(tag) => self.end_tag(tag),
             Event::Text(text) => self.text(&text),
             Event::Code(code) => self.inline_code(&code),
-            // Math events: render LaTeX as Unicode symbols (accent, like inline code)
+            // Math events: render LaTeX as ASCII forms (accent, like inline
+            // code) — but only when the content is actually LaTeX. A bare
+            // dollar pair in prose is far more often a shell variable span
+            // than math (the incident's dollars got eaten entirely — session
+            // 20261230_083d7cee), so content without a single backslash
+            // renders literally with its delimiters back.
             Event::InlineMath(math) => {
-                let span = Span::styled(latex_to_unicode(&math), Style::default().fg(self.accent));
+                let span = if math.contains('\\') {
+                    Span::styled(latex_to_unicode(&math), Style::default().fg(self.accent))
+                } else {
+                    Span::raw(format!("${math}$"))
+                };
                 if let Some(ref mut ts) = self.table_state {
                     ts.current_cell.push(span);
                 } else {
@@ -308,9 +325,14 @@ impl MarkdownWriter {
                 }
             }
             Event::DisplayMath(math) => {
-                // Display math: render on its own line(s)
+                // Display math: render on its own line(s). Same literal
+                // fallback as inline math for non-LaTeX content.
                 self.flush_current_line();
-                let converted = latex_to_unicode(&math);
+                let converted = if math.contains('\\') {
+                    latex_to_unicode(&math)
+                } else {
+                    format!("$${math}$$")
+                };
                 for line in converted.lines() {
                     self.push_line(Line::from(Span::styled(
                         line.to_string(),
@@ -840,5 +862,33 @@ mod tests {
         let lines = render_markdown("> quoted");
         let text = line_plain_text(&lines[0]);
         assert!(text.starts_with("  │ "), "the quote bar stays: {text:?}");
+    }
+
+    /// Value: protects=copy fidelity — a coding transcript's rendered text
+    /// must be byte-faithful for code: smart punctuation rewrote `--` to an
+    /// en-dash and straight quotes to curly ones, and math ate `$t` entirely
+    /// (session 20261230_083d7cee: `echo "-- $t"` displayed as `echo "– t"`
+    /// and copied back to the shell broken);
+    /// fails_when=any of those characters survive transformed.
+    /// why_new=the fidelity contract is new. seam=render.
+    #[test]
+    fn code_text_survives_rendering_byte_faithful() {
+        let raw = "run echo \"-- $t\" and \"quotes\" with --flags";
+        let lines = render_markdown(raw);
+        let flat: String = lines
+            .iter()
+            .map(line_plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(flat, raw, "rendered text must equal the source bytes");
+        // A dollar-bracket span must never become math (delimiters hidden).
+        let raw2 = "use $x$ and ${y:-z} in shell";
+        let lines2 = render_markdown(raw2);
+        let flat2: String = lines2
+            .iter()
+            .map(line_plain_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(flat2, raw2);
     }
 }
